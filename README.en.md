@@ -1,6 +1,6 @@
 <div align="center">
 
-![Manga Translator — Hero Banner](docs/images/hero-banner.jpg)
+![Manga Translator — Hero Banner](docs/images/en/hero-banner.jpg)
 
 # Manga Translator
 
@@ -38,7 +38,7 @@ Once translation completes, the **floating button automatically hides** so it ne
 
 Instead of slapping boxy white rectangles over artwork, Manga Translator removes only the original text strokes inside each bubble and **shapes translated lines to fit the actual bubble mask** — centered cleanly, sized consistently, and kept away from neighboring bubbles.
 
-![Before and after translation and smart text removal](docs/images/before-after-inpaint.jpg)
+![Before and after translation and smart text removal](docs/images/en/before-after-inpaint.jpg)
 
 - **Preserves bubble borders:** Flat bubbles (white, cream, gray, black, or solid colors) fill only the detected text mask, keeping original outlines razor sharp.
 - **Handles complex backgrounds:** For screentones, gradients, or floating text over artwork, the app runs AI background reconstruction (or falls back to classic bordered fill if preferred).
@@ -61,7 +61,7 @@ When reading with a blue-light filter or screen dimmer enabled, captured colors 
 
 Measured directly on **Snapdragon 8s Gen 3** (`24069RA21C`, `1220×2712` screen, default AI inpainting `d=4px`):
 
-![Real-world benchmark chart on Snapdragon 8s Gen 3](docs/images/benchmark-chart.png)
+![Real-world benchmark chart on Snapdragon 8s Gen 3](docs/images/en/benchmark-chart.png)
 
 | Scenario | Detect | OCR | Inpaint | Render | Total |
 |---|---:|---:|---:|---:|---:|
@@ -84,7 +84,7 @@ Measured directly on **Snapdragon 8s Gen 3** (`24069RA21C`, `1220×2712` screen,
 
 All settings live inside a monochrome dark **Quick Panel** organized into 4 focused tabs: **Translate**, **Scan**, **Context**, and **Display**.
 
-![Quick Panel showing all 4 tabs: Translate, Scan, Context, and Display](docs/images/quick-panel.png)
+![Quick Panel showing all 4 tabs: Translate, Scan, Context, and Display](docs/images/en/quick-panel.png)
 
 - **Translate:** Quickly switch source/target languages (searchable **59-language** menu), pick a translation engine, and monitor daily success/error counts.
 - **Scan:** Limit the scan zone to ignore browser/navigation bars, adjust reading order, switch JP OCR engines, and run OCR Test mode.
