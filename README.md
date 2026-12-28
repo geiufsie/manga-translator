@@ -131,10 +131,10 @@ Xin gửi lời cảm ơn tới các tác giả và cộng đồng mã nguồn m
 | **OCR tiếng Nhật (Chính xác)** | Hayai OCR v2.7 Supernova | [JustANormalTinkerer/hayai-ocr-v2.7-supernova](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova) | `Apache 2.0` |
 | **OCR tiếng Nhật (Tốc độ cao)** | Charspot Small | [muscgab/manga-ocr-charspot-small](https://huggingface.co/muscgab/manga-ocr-charspot-small) | Code: `Apache 2.0` · Weights: `CC BY-NC-SA 4.0` |
 | **OCR tiếng Anh / Trung & chữ ngoài bóng** | PP-OCRv5 Mobile | [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) ([det](https://huggingface.co/PaddlePaddle/PP-OCRV5_mobile_det_safetensors) · [rec](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec)) | `Apache 2.0` |
-| **Tách nét chữ bóng thoại (Text Segmentation)** | `text_segment_fp16.onnx` | Mô hình tự phát triển (nội bộ dự án) | Riêng của dự án |
+| **Tách nét chữ bóng thoại (Text Segmentation)** | `text_segment_fp16.onnx` | Tự phát triển · [Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets) | Riêng của dự án |
 | **Xóa chữ / tái tạo nền (Inpainting)** | Hayai Inpaint Nano | [JustANormalTinkerer/hayai-inpaint-nano](https://huggingface.co/JustANormalTinkerer/hayai-inpaint-nano) | `Apache 2.0` *(huấn luyện trên `Manga109-s`)* |
-| **Nhận diện khung tranh & bóng thoại** | YOLO26n-seg (`panel` / `bubble`) | Kiến trúc Ultralytics · weight tự huấn luyện | `AGPL v3.0` (Ultralytics) |
-| **Sửa lỗi OCR tiếng Anh** | OCR Corrector v2 | Mô hình tự phát triển (nội bộ dự án) | Riêng của dự án |
+| **Nhận diện khung tranh & bóng thoại** | YOLO26n-seg (`panel` / `bubble`) | Kiến trúc Ultralytics · [Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets) | `AGPL v3.0` (Ultralytics) |
+| **Sửa lỗi OCR tiếng Anh** | OCR Corrector v2 | Tự phát triển · [Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets) | Riêng của dự án |
 | **Dịch ngoại tuyến (tuỳ chọn)** | ML Kit Translation / Gemma 4 | Google ML Kit · LiteRT-LM | Theo điều khoản nhà phát hành |
 
 ---
@@ -146,9 +146,9 @@ Xin gửi lời cảm ơn tới các tác giả và cộng đồng mã nguồn m
 - Android Studio với JDK 17
 - Khóa API tùy chọn cho các engine AI (Google Translate dùng được ngay không cần key)
 
-### 1. Clone repo & đặt model vào `app/src/main/assets/`
+### 1. Clone repo & tải model vào `app/src/main/assets/`
 
-Các file model nhị phân và font thương mại đều được loại trừ qua `.gitignore`. Đặt các gói model vào đúng thư mục trước khi build:
+Các file model nhị phân và font thương mại đều được loại trừ qua `.gitignore`. Tải trọn bộ các gói model tại **[Hugging Face — trungnguyensun/PJ-MANGA-TRANSLATOR/assets](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** rồi đặt vào đúng thư mục trước khi build:
 
 | Thư mục | Tệp | Chức năng |
 |---|---|---|
