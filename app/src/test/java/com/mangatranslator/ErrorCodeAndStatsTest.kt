@@ -131,7 +131,7 @@ class ErrorCodeAndStatsTest {
             put("failures", 7)
             put("errors", org.json.JSONArray(listOf("E429")))
         }
-        mockPrefs.edit().putString("api_stats_$key", yesterdayJson.toString()).apply()
+        mockPrefs.edit().putString(ApiKeyUsageTracker.getStorageKey(key), yesterdayJson.toString()).apply()
 
         // Reading stats for a new day should reset successes & failures to 0
         val statsToday = ApiKeyUsageTracker.getStats(mockPrefs, key)

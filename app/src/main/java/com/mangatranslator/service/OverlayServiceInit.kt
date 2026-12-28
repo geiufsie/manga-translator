@@ -10,6 +10,7 @@ import com.mangatranslator.ocr.OcrRouter
 import com.mangatranslator.ocr.PaddleOcrEngine
 import com.mangatranslator.ocr.SourceLanguage
 import com.mangatranslator.translate.*
+import com.mangatranslator.util.ApiKeyUsageTracker
 import com.mangatranslator.util.BertOcrCorrector
 import com.mangatranslator.util.UiStrings
 import com.mangatranslator.util.loadGeminiKeys
@@ -59,6 +60,7 @@ internal fun OverlayService.initializePipelineExt() {
 
     Log.i("MangaTranslator", "initializePipeline: init PaddleOCR (PP-OCRv5)")
     val prefs = getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+    ApiKeyUsageTracker.migrateLegacyStats(prefs)
     val langStr = prefs.getString("source_language", "JP")
     val initialSrcLang = sourceLanguageFromPref(langStr)
     paddleOcrEngine = try {

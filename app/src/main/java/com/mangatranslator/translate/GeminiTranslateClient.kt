@@ -214,7 +214,14 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                         ApiKeyUsageTracker.clearErrors(prefs, safeKey)
                         "Gemini key hợp lệ ✓"
                     }
-                    400  -> error("Lỗi 400: Bad Request (Có thể do VPN 1.1.1.1 hoặc sai định dạng. Message: ${response.body?.string()})")
+                    400  -> {
+                        val safeBody = ApiKeySanitizer.redactSecrets(
+                            response.body?.string().orEmpty(),
+                            knownKeys = listOf(safeKey),
+                            maxLength = 180
+                        )
+                        error("Lỗi 400: Bad Request (Có thể do VPN 1.1.1.1 hoặc sai định dạng. Message: $safeBody)")
+                    }
                     403  -> error("Key bị từ chối — kiểm tra API enabled (403)")
                     429  -> "Key hợp lệ (đang bị rate limit — 429)"
                     else -> error("Lỗi ${response.code}")
@@ -449,17 +456,18 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                 }
                 400  -> {
                     val errBody = response.body?.string() ?: ""
+                    val safeErr = ApiKeySanitizer.redactSecrets(errBody, listOf(safeKey), maxLength = 240)
                     if (isApiKeyError(400, errBody)) {
-                        throw TranslationException("Gemini: API key không hợp lệ (400): ${errBody.take(180)}", 401)
+                        throw TranslationException("Gemini: API key không hợp lệ (400): ${safeErr.take(180)}", 401)
                     }
                     if (allowThinkingConfig && isThinkingConfigParamError(errBody)) {
                         android.util.Log.w("GeminiTranslate", "$model rejected thinkingConfig (400) — retrying without thinkingConfig")
                         return@executeCancellable doTranslate(apiKey, texts, endpoint, model, allowThinkingConfig = false)
                     }
-                    throw TranslationException("Gemini 400 Bad Request ($model): $errBody", 400)
+                    throw TranslationException("Gemini 400 Bad Request ($model): $safeErr", 400)
                 }
                 404  -> {
-                    val errBody = response.body?.string() ?: ""
+                    val errBody = ApiKeySanitizer.redactSecrets(response.body?.string() ?: "", listOf(safeKey), maxLength = 240)
                     throw TranslationException("Gemini 404 Model not found ($model): $errBody", 404)
                 }
                 429  -> throw TranslationException("Gemini: Vượt giới hạn request", 429)
@@ -668,21 +676,22 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
             when (response.code) {
                 400  -> {
                     val errBody = response.body?.string() ?: ""
+                    val safeErr = ApiKeySanitizer.redactSecrets(errBody, listOf(safeKey), maxLength = 240)
                     if (isApiKeyError(400, errBody)) {
-                        throw TranslationException("Gemini: API key không hợp lệ (400): ${errBody.take(180)}", 401)
+                        throw TranslationException("Gemini: API key không hợp lệ (400): ${safeErr.take(180)}", 401)
                     }
                     if (allowThinkingConfig && isThinkingConfigParamError(errBody)) {
                         android.util.Log.w("GeminiTranslate", "$model rejected thinkingConfig in streaming (400) — retrying without thinkingConfig")
                         retryWithoutThinking = true
                         return@executeCancellable
                     }
-                    throw TranslationException("Gemini streaming lỗi 400 ($model): $errBody", 400)
+                    throw TranslationException("Gemini streaming lỗi 400 ($model): $safeErr", 400)
                 }
                 429  -> throw TranslationException("Gemini: Rate limit (streaming)", 429)
                 503  -> throw TranslationException("Gemini: Overloaded (streaming)", 503)
                 200  -> { /* OK, đọc stream */ }
                 else -> {
-                    val errBody = response.body?.string() ?: ""
+                    val errBody = ApiKeySanitizer.redactSecrets(response.body?.string() ?: "", listOf(safeKey), maxLength = 240)
                     throw TranslationException("Gemini streaming lỗi ${response.code}: $errBody", response.code)
                 }
             }
@@ -700,7 +709,11 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                     val errObj = json.optJSONObject("error")
                     if (errObj != null) {
                         streamErrorCode = errObj.optInt("code", 500)
-                        streamErrorMsg = errObj.optString("message", errObj.toString()).take(240)
+                        streamErrorMsg = ApiKeySanitizer.redactSecrets(
+                            errObj.optString("message", errObj.toString()),
+                            listOf(safeKey),
+                            maxLength = 240
+                        )
                         android.util.Log.w("GeminiTranslate", "SSE error chunk ($model): code=$streamErrorCode msg=$streamErrorMsg")
                         continue
                     }

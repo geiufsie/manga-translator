@@ -729,6 +729,7 @@ internal fun QuickPanelController.buildApiManager(onBack: () -> Unit): View {
                         armedDelete = false
                         testedStatuses.remove(key)
                         testedErrors.remove(key)
+                        ApiKeyUsageTracker.removeStats(prefs, key)
                         spec.removeKey(index)
                         spec.saveKeys()
                         updateHeaderCount()

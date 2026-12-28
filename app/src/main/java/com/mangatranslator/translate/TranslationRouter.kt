@@ -545,7 +545,7 @@ class TranslationRouter(
             val errCode = ErrorCode.fromThrowable(e).code
             s.lastErrorCode = errCode
             lastFailureCode = errCode
-            Log.w("TranslationRouter", "$engine failed -> $errCode: ${e.message}")
+            Log.w("TranslationRouter", "$engine failed -> $errCode: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             onAiError?.invoke(errCode)
             missingTexts.map { "" }
         }
@@ -732,7 +732,7 @@ class TranslationRouter(
             lastFailureCode = errCode
             persistStats()
             // Streaming thất bại → giữ các bóng đã stream và fallback phần còn thiếu
-            Log.e("TranslationRouter", "Gemini streaming failed: ${e.message}", e)
+            Log.e("TranslationRouter", "Gemini streaming failed (${e.javaClass.simpleName}): ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             val results = fillAiResult(missingTexts, partialSnapshot, TranslationEngine.GEMINI).map { postProcess(it) }
             results.forEachIndexed { i, t ->
                 val already = partialSnapshot.getOrElse(i) { "" }
@@ -925,7 +925,7 @@ class TranslationRouter(
             }
             lastFailureCode = errCode
             persistStats()
-            Log.e("TranslationRouter", "AI lỗi HTTP ${e.httpCode}: ${e.message}")
+            Log.e("TranslationRouter", "AI lỗi HTTP ${e.httpCode}: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             texts.map { "" }
         } catch (e: Exception) {
             e.rethrowIfCancellation()
@@ -939,7 +939,7 @@ class TranslationRouter(
             }
             lastFailureCode = errCode
             persistStats()
-            Log.e("TranslationRouter", "AI lỗi: ${e.message}", e)
+            Log.e("TranslationRouter", "AI lỗi (${e.javaClass.simpleName}): ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             texts.map { "" }
         }
     }
@@ -1003,7 +1003,7 @@ class TranslationRouter(
                 if (e is TranslationException) fs.lastError = e.httpCode
                 val errCode = ErrorCode.fromThrowable(e).code
                 fs.lastErrorCode = errCode
-                Log.w("TranslationRouter", "Fallback $fbEngine exception -> $errCode: ${e.message}")
+                Log.w("TranslationRouter", "Fallback $fbEngine exception -> $errCode: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
                 persistStats()
                 null
             } ?: continue

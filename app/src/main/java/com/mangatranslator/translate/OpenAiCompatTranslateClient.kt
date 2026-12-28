@@ -11,6 +11,7 @@ import com.mangatranslator.util.rethrowIfCancellation
 import com.mangatranslator.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -44,6 +45,17 @@ abstract class OpenAiCompatTranslateClient(
     protected abstract fun resolveChatEndpoint(rawKey: String): String
     protected abstract fun resolveModelsEndpoint(rawKey: String): String?
     protected open fun extractBearerToken(rawKey: String): String = rawKey
+
+    /** Reject non-HTTPS or malformed endpoints loaded from SharedPreferences so bearer tokens cannot leak over HTTP. */
+    protected fun requireHttpsPrefEndpoint(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val parsed = trimmed.toHttpUrlOrNull()
+            ?: throw TranslationException("$providerName: Endpoint không hợp lệ", 400)
+        if (!parsed.isHttps || parsed.host.isBlank()) {
+            throw TranslationException("$providerName: Endpoint phải sử dụng HTTPS", 400)
+        }
+        return parsed.toString()
+    }
     protected open fun sanitizeModel(model: String?, defaultModel: String): String =
         model?.trim()?.takeIf { it.isNotBlank() } ?: defaultModel
 
@@ -160,7 +172,11 @@ abstract class OpenAiCompatTranslateClient(
                 429 -> "Key hợp lệ (đang bị rate limit — 429)"
                 else -> {
                     val detail = runCatching { resp.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(detail) ?: detail.take(160)
+                    val msg = ApiKeySanitizer.redactSecrets(
+                        extractErrorMessage(detail) ?: detail,
+                        knownKeys = listOf(safeKey, token),
+                        maxLength = 160
+                    )
                     error(if (msg.isNotBlank()) "Lỗi ${resp.code}: $msg" else "Lỗi ${resp.code}")
                 }
             }
@@ -335,8 +351,8 @@ abstract class OpenAiCompatTranslateClient(
                 401, 403 -> throw TranslationException("$providerName: API key không hợp lệ", response.code)
                 400 -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(errDetail) ?: errDetail
-                    val lower = msg.lowercase()
+                    val rawMsg = extractErrorMessage(errDetail) ?: errDetail
+                    val lower = rawMsg.lowercase()
                     val isModelUnavailable = lower.contains("does not exist") ||
                         lower.contains("not found") ||
                         lower.contains("decommissioned") ||
@@ -348,12 +364,15 @@ abstract class OpenAiCompatTranslateClient(
                     if (!isModelUnavailable && allowOptionalFlags) {
                         return@executeCancellable doTranslate(apiKey, model, texts, allowOptionalFlags = false)
                     }
-                    throw TranslationException("$providerName: Model '$model' lỗi (400): $msg", 400)
+                    val safeMsg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey, token), maxLength = 240)
+                    throw TranslationException("$providerName: Model '$model' lỗi (400): $safeMsg", 400)
                 }
                 429 -> throw TranslationException("$providerName: Vượt giới hạn request (rate limit)", 429)
                 else -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(errDetail)
+                    val msg = extractErrorMessage(errDetail)?.let {
+                        ApiKeySanitizer.redactSecrets(it, listOf(safeKey, token), maxLength = 240)
+                    }
                     val suffix = if (!msg.isNullOrBlank()) ": $msg" else ""
                     throw TranslationException("$providerName API lỗi (${response.code})$suffix", response.code)
                 }

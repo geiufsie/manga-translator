@@ -16,12 +16,10 @@ data class WordReplacementRule(
 /**
  * Manages user-configurable word replacement rules applied during translation post-processing.
  *
- * Migration behavior:
- * - **Upgrading users** (existing app `SharedPreferences` already contain saved settings before this
- *   feature existed): seeded once with [LEGACY_UPGRADE_RULES] so existing behavior is preserved.
- * - **Fresh installs** (`SharedPreferences` are empty): starts completely empty (`emptyList()`).
- * - After initialization (`word_replacements_initialized = true`), the user's own list is always
- *   preserved as-is (including if they remove all entries).
+ * Behavior:
+ * - **Fresh installs** start completely empty (`emptyList()`).
+ * - **App updates** always preserve whatever rules are already saved in `word_replacements_json`
+ *   (including if the user added, edited, or deleted all entries).
  */
 object WordReplacementManager {
 
@@ -30,31 +28,24 @@ object WordReplacementManager {
     const val PREF_INITIALIZED = "word_replacements_initialized"
 
     private val VI_LOCALE = Locale("vi")
+    private val MULTI_SPACE_REGEX = Regex(" {2,}")
 
     /**
-     * Legacy migration placeholder list (kept empty in public repository).
-     * Users can add their own custom replacement rules directly in the app.
-     */
-    internal val LEGACY_UPGRADE_RULES: List<WordReplacementRule> = emptyList()
-
-    /**
-     * Load rules from [prefs], running one-time upgrade vs fresh-install migration if needed.
+     * Load rules from [prefs]. Preserves any existing saved `word_replacements_json` verbatim;
+     * otherwise initializes an empty list.
      */
     fun loadOrMigrate(prefs: SharedPreferences?): List<WordReplacementRule> {
         if (prefs == null) return emptyList()
+        val raw = prefs.getString(PREF_RULES_JSON, null)
         if (!prefs.getBoolean(PREF_INITIALIZED, false)) {
-            val existingKeys = prefs.all.keys.filterNot {
-                it == PREF_INITIALIZED || it == PREF_RULES_JSON || it == PREF_ENABLED
-            }
-            val initial = if (existingKeys.isNotEmpty()) LEGACY_UPGRADE_RULES else emptyList()
+            val initial = if (raw != null) parseRules(raw) else emptyList()
             prefs.edit()
                 .putString(PREF_RULES_JSON, serializeRules(initial))
                 .putBoolean(PREF_INITIALIZED, true)
                 .apply()
             return initial
         }
-        val raw = prefs.getString(PREF_RULES_JSON, null) ?: return emptyList()
-        return parseRules(raw)
+        return if (raw != null) parseRules(raw) else emptyList()
     }
 
     fun isEnabled(prefs: SharedPreferences?): Boolean =
@@ -121,6 +112,7 @@ object WordReplacementManager {
     ): String {
         if (!enabled || text.isEmpty() || rules.isEmpty()) return text
         var s = text
+        var removedAny = false
         for (rule in rules) {
             val rawFrom = rule.from.trim()
             if (rawFrom.isEmpty()) continue
@@ -129,22 +121,29 @@ object WordReplacementManager {
             // Exact as-typed replacement first
             if (s.contains(rawFrom)) {
                 s = s.replace(rawFrom, rawTo)
+                if (rawTo.isEmpty()) removedAny = true
             }
             val lowerFrom = rawFrom.lowercase(VI_LOCALE)
             val lowerTo = rawTo.lowercase(VI_LOCALE)
             if (lowerFrom != rawFrom && s.contains(lowerFrom)) {
                 s = s.replace(lowerFrom, lowerTo)
+                if (lowerTo.isEmpty()) removedAny = true
             }
             val capFrom = capitalizeFirst(lowerFrom)
             val capTo = capitalizeFirst(lowerTo)
             if (capFrom != rawFrom && capFrom != lowerFrom && s.contains(capFrom)) {
                 s = s.replace(capFrom, capTo)
+                if (capTo.isEmpty()) removedAny = true
             }
             val upperFrom = rawFrom.uppercase(VI_LOCALE)
             val upperTo = rawTo.uppercase(VI_LOCALE)
             if (upperFrom != rawFrom && upperFrom != capFrom && s.contains(upperFrom)) {
                 s = s.replace(upperFrom, upperTo)
+                if (upperTo.isEmpty()) removedAny = true
             }
+        }
+        if (removedAny) {
+            s = MULTI_SPACE_REGEX.replace(s, " ").trim()
         }
         return s
     }

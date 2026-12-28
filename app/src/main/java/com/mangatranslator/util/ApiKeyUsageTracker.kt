@@ -3,6 +3,7 @@ package com.mangatranslator.util
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 data class KeyStats(
@@ -28,8 +29,68 @@ object ApiKeyUsageTracker {
     private fun todayEpochDay(): Long =
         java.time.LocalDate.now().toEpochDay()
 
-    private fun getStorageKey(apiKey: String): String {
-        return "api_stats_$apiKey"
+    internal const val STATS_PREFIX = "api_stats_v2_"
+    private const val LEGACY_STATS_PREFIX = "api_stats_"
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    internal fun getStorageKey(apiKey: String): String =
+        "$STATS_PREFIX${sha256Hex(apiKey)}"
+
+    private fun getLegacyStorageKey(apiKey: String): String =
+        "$LEGACY_STATS_PREFIX$apiKey"
+
+    /**
+     * Migrates legacy plaintext `api_stats_<rawKey>` entries to hashed `api_stats_v2_<sha256>`
+     * keys and removes every plaintext key entry from SharedPreferences.
+     * Returns the number of legacy entries purged.
+     */
+    fun migrateLegacyStats(prefs: SharedPreferences): Int {
+        synchronized(lock) {
+            val legacyEntries = prefs.all.filterKeys { k ->
+                k.startsWith(LEGACY_STATS_PREFIX) && !k.startsWith(STATS_PREFIX)
+            }
+            if (legacyEntries.isEmpty()) return 0
+            val editor = prefs.edit()
+            for ((legacyKey, value) in legacyEntries) {
+                val rawApiKey = legacyKey.removePrefix(LEGACY_STATS_PREFIX)
+                if (rawApiKey.isNotBlank() && value is String) {
+                    val newKey = getStorageKey(rawApiKey)
+                    if (!prefs.contains(newKey)) {
+                        editor.putString(newKey, value)
+                    }
+                }
+                editor.remove(legacyKey)
+            }
+            editor.apply()
+            return legacyEntries.size
+        }
+    }
+
+    /**
+     * Removes persisted usage stats (including any legacy plaintext entry) and clears
+     * in-memory cooldown/invalid state for the given API key.
+     */
+    fun removeStats(prefs: SharedPreferences, apiKey: String) {
+        if (apiKey.isBlank()) return
+        synchronized(lock) {
+            clearKeyStatus(apiKey)
+            prefs.edit()
+                .remove(getStorageKey(apiKey))
+                .remove(getLegacyStorageKey(apiKey))
+                .apply()
+        }
     }
 
     /**

@@ -272,9 +272,10 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                     testKeyWithCompletions(trimmedKey, fallbackError = "HTTP $responseCode")
                 }
                 else -> {
-                    val msg = runCatching {
+                    val rawMsg = runCatching {
                         JSONObject(errorDetail).getJSONObject("error").getString("message")
-                    }.getOrNull() ?: errorDetail.take(200)
+                    }.getOrNull() ?: errorDetail
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(trimmedKey), maxLength = 200)
                     error("Lỗi $responseCode: $msg")
                 }
             }
@@ -336,7 +337,8 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                 lastErr = e.message.orEmpty()
             }
         }
-        val msg = runCatching { JSONObject(lastErr).getJSONObject("error").getString("message") }.getOrNull() ?: lastErr
+        val rawMsg = runCatching { JSONObject(lastErr).getJSONObject("error").getString("message") }.getOrNull() ?: lastErr
+        val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(key), maxLength = 200)
         error("Không thể kết nối Groq: $msg")
     }
 
@@ -550,13 +552,14 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                 401  -> throw TranslationException("Groq: API key không hợp lệ", 401)
                 404  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     throw TranslationException("Groq: Model '$model' không tồn tại hoặc endpoint không hợp lệ (404): $msg", 404)
                 }
                 400  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
-                    val lower = msg.lowercase()
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val lower = rawMsg.lowercase()
                     val isModelUnavailable = lower.contains("does not exist") ||
                         lower.contains("decommissioned") ||
                         lower.contains("not found") ||
@@ -575,14 +578,16 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                             useMaxCompletionTokens = fallbackTokenParam
                         )
                     }
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     throw TranslationException("Groq: Model '$model' không hợp lệ hoặc đã decommissioned (400): $msg", 400)
                 }
                 429  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: "Vượt giới hạn request (429)"
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: "Vượt giới hạn request (429)"
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     // Tự động chờ và thử lại 1 lần nếu Groq chỉ bắt đợi ngắn (1-3s do TPM burst)
                     val retrySec = response.header("retry-after")?.toLongOrNull()
-                        ?: Regex("""in (\d+(?:\.\d+)?)s""").find(msg)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
+                        ?: Regex("""in (\d+(?:\.\d+)?)s""").find(rawMsg)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
                     if (retrySec != null && retrySec in 1..3) {
                         val retryResult = try {
                             kotlinx.coroutines.delay((retrySec * 1000L) + 500L)
@@ -607,7 +612,11 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                     throw TranslationException("Groq: $msg", 429)
                 }
                 else -> {
-                    val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
+                    val errDetail = ApiKeySanitizer.redactSecrets(
+                        runCatching { response.body?.string() }.getOrNull() ?: "",
+                        listOf(safeKey),
+                        maxLength = 240
+                    )
                     throw TranslationException("Groq API lỗi (${response.code}): $errDetail", response.code)
                 }
             }

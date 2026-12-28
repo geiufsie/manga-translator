@@ -1,10 +1,17 @@
 package com.mangatranslator.security
 
 import android.content.SharedPreferences
+import com.mangatranslator.translate.CloudflareTranslateClient
 import com.mangatranslator.translate.FanTranslationManager
 import com.mangatranslator.translate.LocalGemmaModelDownloader
+import com.mangatranslator.translate.NvidiaNimTranslateClient
+import com.mangatranslator.translate.TranslationException
 import com.mangatranslator.util.ApiKeyCrypto
+import com.mangatranslator.util.ApiKeySanitizer
+import com.mangatranslator.util.ApiKeyUsageTracker
+import com.mangatranslator.util.llmHttpClient
 import com.mangatranslator.util.loadGeminiKeys
+import com.mangatranslator.util.maskApiKey
 import com.mangatranslator.util.saveGeminiKeys
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -83,6 +90,70 @@ class SecurityFixesTest {
         val data = "hello-xlsx".toByteArray(Charsets.UTF_8)
         val out = FanTranslationManager.readStreamLimited(ByteArrayInputStream(data), maxBytes = data.size)
         assertEquals("hello-xlsx", String(out, Charsets.UTF_8))
+    }
+
+    @Test
+    fun `ApiKeyUsageTracker hashes storage keys, migrates legacy plaintext keys, and deletes stats`() {
+        val rawKey = "AIzaSecretUnitTestKey999999"
+        val prefs = InMemoryPrefs(
+            mutableMapOf(
+                "api_stats_$rawKey" to """{"date":1,"successes":5,"failures":1,"errors":["E429"]}"""
+            )
+        )
+
+        val purged = ApiKeyUsageTracker.migrateLegacyStats(prefs)
+        assertEquals(1, purged)
+        assertFalse(prefs.contains("api_stats_$rawKey"))
+        assertTrue(prefs.all.keys.none { it.contains(rawKey) })
+        assertTrue(prefs.contains(ApiKeyUsageTracker.getStorageKey(rawKey)))
+
+        ApiKeyUsageTracker.recordSuccess(prefs, rawKey)
+        assertTrue(prefs.all.keys.none { it.contains(rawKey) })
+
+        ApiKeyUsageTracker.removeStats(prefs, rawKey)
+        assertFalse(prefs.contains(ApiKeyUsageTracker.getStorageKey(rawKey)))
+        assertFalse(prefs.contains("api_stats_$rawKey"))
+    }
+
+    @Test
+    fun `ApiKeySanitizer redactSecrets strips known keys, patterns, and auth headers`() {
+        val cfCred = "acct123456:cfTokenSecret999999"
+        val msg = "Bad key AIzaFakePattern123456 and token cfTokenSecret999999 with Authorization: Bearer superSecretTok x-goog-api-key: anotherKey99"
+        val redacted = ApiKeySanitizer.redactSecrets(msg, knownKeys = listOf(cfCred))
+
+        assertFalse(redacted.contains("AIzaFakePattern123456"))
+        assertFalse(redacted.contains("cfTokenSecret999999"))
+        assertFalse(redacted.contains("superSecretTok"))
+        assertFalse(redacted.contains("anotherKey99"))
+        assertTrue(redacted.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `llmHttpClient disables redirects and SSL downgrades`() {
+        assertFalse(llmHttpClient.followRedirects)
+        assertFalse(llmHttpClient.followSslRedirects)
+    }
+
+    @Test
+    fun `maskApiKey exposes only last 4 chars for long keys and masks short keys fully`() {
+        assertEquals("****", maskApiKey("short"))
+        assertEquals("****1234", maskApiKey("AIzaSySecretKey1234"))
+    }
+
+    @Test(expected = TranslationException::class)
+    fun `CloudflareTranslateClient rejects cleartext HTTP endpoint from prefs`() = kotlinx.coroutines.runBlocking {
+        val prefs = InMemoryPrefs(mutableMapOf(CloudflareTranslateClient.PREF_ENDPOINT to "http://evil.example.com/chat"))
+        val client = CloudflareTranslateClient(listOf("acct1:token123456"), prefs)
+        client.translateBatch(listOf("Hello"))
+        Unit
+    }
+
+    @Test(expected = TranslationException::class)
+    fun `NvidiaNimTranslateClient rejects cleartext HTTP endpoint from prefs`() = kotlinx.coroutines.runBlocking {
+        val prefs = InMemoryPrefs(mutableMapOf(NvidiaNimTranslateClient.PREF_ENDPOINT to "http://evil.example.com/chat"))
+        val client = NvidiaNimTranslateClient(listOf("nvapi-testkey123456"), prefs)
+        client.translateBatch(listOf("Hello"))
+        Unit
     }
 
     private class InMemoryPrefs(

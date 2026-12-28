@@ -40,7 +40,8 @@ val sharedHttpClient: OkHttpClient by lazy {
         .build()
 }
 
-/** Client cho LLM inference (Gemini, Groq) — cân bằng thời gian chờ generate và phát hiện nghẽn mạng nhanh. */
+/** Client cho LLM inference (Gemini, Groq) — cân bằng thời gian chờ generate và phát hiện nghẽn mạng nhanh.
+ *  Disable redirects & SSL downgrades so API keys in custom headers (e.g. x-goog-api-key) are never forwarded elsewhere. */
 val llmHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -48,6 +49,8 @@ val llmHttpClient: OkHttpClient by lazy {
         .readTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .dns(preferIpv4Dns)
         .build()
 }
@@ -332,10 +335,10 @@ fun Bitmap.toGrayscale(): Bitmap {
     return out
 }
 
-/** Mask a key for display: show first 8 chars then ****  */
+/** Mask a key for display: show only the last 4 chars (or fully mask short keys). */
 fun maskApiKey(key: String): String {
     if (key.length <= 8) return "****"
-    return key.take(8) + "****"
+    return "****" + key.takeLast(4)
 }
 
 private const val KEY_GEMINI_KEYS     = "gemini_api_keys"

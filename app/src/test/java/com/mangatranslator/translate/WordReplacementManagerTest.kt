@@ -57,16 +57,39 @@ class WordReplacementManagerTest {
     }
 
     @Test
-    fun existingUserUpgrade_preservesLegacyRulesOnceAndRespectsLaterClear() {
+    fun existingUserUpgrade_withNoSavedRules_startsEmpty() {
         val prefs = FakePrefs(mapOf("translation_engine" to "GEMINI", "source_language" to "JP"))
         val upgraded = WordReplacementManager.loadOrMigrate(prefs)
-        assertEquals(WordReplacementManager.LEGACY_UPGRADE_RULES.size, upgraded.size)
+        assertTrue("No hardcoded legacy rules should be seeded", upgraded.isEmpty())
         assertTrue(prefs.getBoolean(WordReplacementManager.PREF_INITIALIZED, false))
+    }
+
+    @Test
+    fun existingUserUpgrade_preservesSavedRulesVerbatimAndRespectsLaterClear() {
+        val existing = listOf(WordReplacementRule("senpai", "tiền bối"))
+        val prefs = FakePrefs(
+            mapOf(
+                "translation_engine" to "GEMINI",
+                WordReplacementManager.PREF_RULES_JSON to WordReplacementManager.serializeRules(existing)
+            )
+        )
+        val loaded = WordReplacementManager.loadOrMigrate(prefs)
+        assertEquals(existing, loaded)
+        assertTrue(prefs.getBoolean(WordReplacementManager.PREF_INITIALIZED, false))
+
+        // Reloading keeps user rules intact
+        assertEquals(existing, WordReplacementManager.loadOrMigrate(prefs))
 
         // User deletes all rules later -> must stay empty on next load (never re-seed)
         WordReplacementManager.saveRules(prefs, emptyList())
         val afterClear = WordReplacementManager.loadOrMigrate(prefs)
         assertTrue("Cleared list must not be re-seeded", afterClear.isEmpty())
+    }
+
+    @Test
+    fun applyReplacements_collapsesSpacesWhenRemovingWord() {
+        val rules = listOf(WordReplacementRule("thừa", ""))
+        assertEquals("câu văn sạch", WordReplacementManager.applyReplacements("câu thừa văn sạch", rules, enabled = true))
     }
 
     @Test
