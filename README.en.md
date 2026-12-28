@@ -180,8 +180,8 @@ Release builds have R8 enabled (`minifyEnabled true`, `shrinkResources true`). C
 
 ## Documentation
 
-- [User Guide (Vietnamese)](docs/USER_GUIDE.md)
-- [Architecture & Code Reference (Vietnamese)](docs/ARCHITECTURE.md)
+- [User Guide](docs/USER_GUIDE.en.md) *([Tiếng Việt](docs/USER_GUIDE.md))*
+- [Architecture & Code Reference](docs/ARCHITECTURE.en.md) *([Tiếng Việt](docs/ARCHITECTURE.md))*
 - [Docs Index](docs/README.md) · [Sample Fan Translation XLSX](docs/samples/%5BSampleManga%5D%5B001%5D.xlsx)
 
 ---

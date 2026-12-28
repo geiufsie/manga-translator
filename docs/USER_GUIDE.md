@@ -1,5 +1,7 @@
 # Hướng dẫn sử dụng Manga Translator
 
+**Tiếng Việt** | [English](USER_GUIDE.en.md)
+
 Ứng dụng dịch trực tiếp manga, truyện tranh và Visual Novel ngay trên màn hình Android thông qua lớp phủ (overlay) — không cần chụp màn hình thủ công hay chuyển qua lại giữa các ứng dụng.
 
 > Tài liệu liên quan: [Trang chủ](../README.md) · [Mục lục tài liệu](README.md) · [Kiến trúc mã nguồn](ARCHITECTURE.md)
