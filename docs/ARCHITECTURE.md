@@ -1,5 +1,7 @@
 # Tài liệu Kiến trúc & Chức năng Hàm (`PJ Manga`)
 
+**Tiếng Việt** | [English](ARCHITECTURE.en.md)
+
 Tài liệu mô tả cấu trúc package, class và hàm chính của ứng dụng **Manga Translator** (Android Kotlin, `com.mangatranslator`) sau khi kiểm tra, tinh gọn code và sửa lỗi.
 
 ---

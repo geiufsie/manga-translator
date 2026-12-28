@@ -12,6 +12,8 @@
 [![Offline](https://img.shields.io/badge/Ch%E1%BA%BF%20%C4%91%E1%BB%99-H%E1%BB%97%20tr%E1%BB%A3%20Offline-4F46E5)](#linh-hoạt-6-công-cụ-dịch--có-cả-offline)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
+**Tiếng Việt** | [English](README.en.md)
+
 </div>
 
 ---
@@ -87,7 +89,7 @@ Toàn bộ tùy chỉnh gói gọn trong **Quick Panel** giao diện tối đơn
 - **Dịch:** Chuyển đổi nhanh ngôn ngữ nguồn/đích (menu tìm kiếm **59 ngôn ngữ** sắp xếp theo bảng chữ cái), chọn công cụ dịch, xem số lượt thành công/lỗi tự làm mới mỗi ngày.
 - **Quét:** Khoanh vùng quét trên màn hình để bỏ qua thanh điều hướng, tùy chỉnh chế độ đọc và kiểm tra khung nhận diện.
 - **Ngữ cảnh:** Cài sẵn mối quan hệ/cách xưng hô nhân vật, từ điển thay thế tên riêng, nhập bản dịch `.xlsx` và thiết lập cho Visual Novel.
-- **Hiển thị:** Menu tìm kiếm font chữ có xem trước trực tiếp (hỗ trợ nhập font ngoài), chỉnh chế độ xóa chữ và bật/tắt khử lọc ban đêm.
+- **Hiển thị:** Menu tìm kiếm font chữ có xem trước trực tiếp (hỗ trợ nhập font ngoài `.ttf` / `.otf`), chỉnh chế độ xóa chữ và bật/tắt khử lọc ban đêm. *(Gợi ý font truyện tranh đẹp: **`CCUrbanBarbarianGiant`** cho lời thoại và **`000 FM Atlas`** cho suy nghĩ/chú thích.)*
 
 ---
 

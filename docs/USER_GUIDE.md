@@ -1,5 +1,7 @@
 # Hướng dẫn sử dụng Manga Translator
 
+**Tiếng Việt** | [English](USER_GUIDE.en.md)
+
 Ứng dụng dịch trực tiếp manga, truyện tranh và Visual Novel ngay trên màn hình Android thông qua lớp phủ (overlay) — không cần chụp màn hình thủ công hay chuyển qua lại giữa các ứng dụng.
 
 > Tài liệu liên quan: [Trang chủ](../README.md) · [Mục lục tài liệu](README.md) · [Kiến trúc mã nguồn](ARCHITECTURE.md)
@@ -76,6 +78,7 @@ Sau khi cấp xong, **nút nổi** sẽ xuất hiện trên màn hình. Bạn m�
 - **Font thoại:**
   - Tùy chỉnh riêng cho **`Thoại`** và **`Suy nghĩ`** *(chữ ngoài bóng dùng chung với `Suy nghĩ`)*.
   - Bấm danh sách font để chọn hoặc chọn **`+ Thêm font (.ttf / .otf)`** để nhập font chữ truyện tranh từ máy.
+  - **Gợi ý font:** **`CCUrbanBarbarianGiant.ttf`** (lời thoại) và **`000 FM Atlas.otf`** (suy nghĩ / dẫn chuyện) — tự tải và nhập trực tiếp trong ứng dụng.
   - Chỉnh **B** (đậm), **I** (nghiêng) và **Cỡ chữ (`-` / `+`)**.
 - **Xoá chữ bóng thoại:**
   - `Nền phức tạp`: Chọn **`Inpaint AI`** (tự tái tạo nền họa tiết/chuyển sắc và giữ nguyên viền bóng thoại) hoặc **`Vẽ viền`** (tô nền phẳng kèm viền cổ điển).
