@@ -1,0 +1,51 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+release/
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+
+# Local & IDE configuration
+local.properties
+.idea/
+.vscode/
+*.iml
+.navigation/
+captures/
+.cxx/
+CLAUDE.md
+
+# Keystore & signing files
+*.jks
+*.keystore
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Heavy ONNX / OCR / YOLO / Inpaint model packs (hosted externally, excluded from repo)
+app/src/main/assets/yolo-detection/
+app/src/main/assets/jp-ocr-fast/
+app/src/main/assets/jp-ocr-accurate/
+app/src/main/assets/en-cn-ocr/
+app/src/main/assets/en-ocr-corrector/
+app/src/main/assets/inpaint/
+
+# Commercial fonts (excluded from public repo to avoid license issues)
+app/src/main/assets/fonts/
+
+# Raw checkpoints, Python caches, archives
+*.pt
+**/__pycache__/
+*.pyc
+*.zip
