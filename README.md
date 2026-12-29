@@ -150,7 +150,7 @@ Xin gửi lời cảm ơn tới các tác giả và cộng đồng mã nguồn m
 
 ### 1. Clone repo & tải model vào `app/src/main/assets/`
 
-Các file model nhị phân và font thương mại đều được loại trừ qua `.gitignore`. Tải trọn bộ các gói model tại **[Hugging Face — trungnguyensun/PJ-MANGA-TRANSLATOR/assets](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** rồi đặt vào đúng thư mục trước khi build:
+Tải model tại **[Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** và đặt vào đúng thư mục:
 
 | Thư mục | Tệp | Chức năng |
 |---|---|---|
