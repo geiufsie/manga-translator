@@ -151,7 +151,7 @@ Special thanks to the authors and open-source communities behind the models used
 
 ### 1. Clone repo & download models into `app/src/main/assets/`
 
-Binary model packs and commercial fonts are excluded via `.gitignore`. Download all model packs from **[Hugging Face — trungnguyensun/PJ-MANGA-TRANSLATOR/assets](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** and place them into the folders below before building:
+Download the models from **[Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** and place them into the folders below:
 
 | Folder | Files | Purpose |
 |---|---|---|

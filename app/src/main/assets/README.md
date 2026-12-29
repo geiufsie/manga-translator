@@ -1,7 +1,6 @@
 # Assets Directory
 
-Heavy ONNX models and commercial fonts are excluded from Git via `.gitignore`.
-Download all required model packs from **[Hugging Face — trungnguyensun/PJ-MANGA-TRANSLATOR/assets](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** and place them in the following folders before building:
+Download the models from **[Hugging Face](https://huggingface.co/trungnguyensun/PJ-MANGA-TRANSLATOR/tree/main/assets)** and place them into the folders below:
 
 | Folder | Files | Purpose |
 |---|---|---|
