@@ -727,10 +727,23 @@ internal fun QuickPanelController.buildApiManager(onBack: () -> Unit): View {
                         }, 2500L)
                     } else {
                         armedDelete = false
+                        val prevKeys = spec.getKeys()
+                        spec.removeKey(index)
+                        val saveErr = runCatching { spec.saveKeys() }.exceptionOrNull()
+                        if (saveErr != null) {
+                            for (i in spec.getKeys().lastIndex downTo 0) spec.removeKey(i)
+                            prevKeys.forEach { spec.addKey(it) }
+                            showStatus(
+                                UiStrings.s("Không lưu được thay đổi (lỗi Keystore)", "Could not save changes (Keystore error)"),
+                                k.DESTRUCTIVE,
+                                k.DESTR_15
+                            )
+                            refreshKeys()
+                            return@setOnClickListener
+                        }
                         testedStatuses.remove(key)
                         testedErrors.remove(key)
-                        spec.removeKey(index)
-                        spec.saveKeys()
+                        ApiKeyUsageTracker.removeStats(prefs, key)
                         updateHeaderCount()
                         renderTabs()
                         refreshKeys()
@@ -827,8 +840,20 @@ internal fun QuickPanelController.buildApiManager(onBack: () -> Unit): View {
                 showStatus(errMsg, k.WARN, k.WARN_BG)
                 return@setOnClickListener
             }
+            val prevKeys = spec.getKeys()
             newKeys.forEach { spec.addKey(it) }
-            spec.saveKeys()
+            val saveErr = runCatching { spec.saveKeys() }.exceptionOrNull()
+            if (saveErr != null) {
+                for (i in spec.getKeys().lastIndex downTo 0) spec.removeKey(i)
+                prevKeys.forEach { spec.addKey(it) }
+                showStatus(
+                    UiStrings.s("Không lưu được key (lỗi Keystore)", "Could not save keys (Keystore error)"),
+                    k.DESTRUCTIVE,
+                    k.DESTR_15
+                )
+                refreshKeys()
+                return@setOnClickListener
+            }
             textarea.setText("")
             isDrawerOpen = false
             drawerOpenState[spec.engine] = false

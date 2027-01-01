@@ -31,7 +31,7 @@ import com.mangatranslator.util.safeAddView
  */
 class BubbleOverlayRenderer(
     private val context: Context,
-    private val windowManager: WindowManager,
+    private val windowManager: WindowManager?,
     private var displayMetrics: android.util.DisplayMetrics,
     private val dpToPx: (Int) -> Int,
     private val activeOverlays: MutableList<View>,
@@ -262,7 +262,7 @@ class BubbleOverlayRenderer(
     fun spToPx(sp: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
 
-    private fun buildStyledBubbleText(text: String): CharSequence {
+    fun buildStyledBubbleText(text: String): CharSequence {
         val result = BubbleTextLayoutHelper.insertBreakableEllipsisSpaces(text)
         if (result.thinSpaceIndices.isEmpty()) return result.text
         return android.text.SpannableString(result.text).apply {
@@ -1272,7 +1272,7 @@ class BubbleOverlayRenderer(
                     gravity = Gravity.TOP or Gravity.START
                     x = br.left; y = br.top
                 }
-                if (windowManager.safeAddView(patchView, bgParams, context)) activeOverlays.add(patchView)
+                if (windowManager?.safeAddView(patchView, bgParams, context) == true) activeOverlays.add(patchView)
             }
             textView.background = null
         } else if (hasCustomMaskBg && !l.isOcrMode) {
@@ -1427,7 +1427,7 @@ class BubbleOverlayRenderer(
                         leftMargin = (l.bubbleRect!!.left - dx) - maskStrokeW.toInt(); topMargin = (l.bubbleRect!!.top - dy) - maskStrokeW.toInt() - containerOffsetY
                     }
                     container.addView(maskView, flp)
-                } else { if (windowManager.safeAddView(maskView, bgParams, context)) activeOverlays.add(maskView) }
+                } else { if (windowManager?.safeAddView(maskView, bgParams, context) == true) activeOverlays.add(maskView) }
             }
             textView.background = null
         }
@@ -1435,7 +1435,7 @@ class BubbleOverlayRenderer(
         if (textTarget != null) {
             val flp = android.widget.FrameLayout.LayoutParams(l.w, l.h).apply { leftMargin = l.x; topMargin = l.y - containerOffsetY }
             textTarget.addView(textView, flp)
-        } else { if (windowManager.safeAddView(textView, params, context)) activeOverlays.add(textView) }
+        } else { if (windowManager?.safeAddView(textView, params, context) == true) activeOverlays.add(textView) }
         return RenderedBubbleViews(createdMaskStrokeView, createdMaskFillView, textView)
     }
 
@@ -1529,11 +1529,12 @@ class BubbleOverlayRenderer(
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        if (windowManager.safeAddView(tv, lp, context)) activeOverlays.add(tv)
+        if (windowManager?.safeAddView(tv, lp, context) == true) activeOverlays.add(tv)
     }
 
     companion object {
         private val RE_WHITESPACE = Regex("""\s+""")
+        val LINE_SPACING_MULT: Float get() = BubbleTextLayoutHelper.LINE_SPACING_MULT
 
         internal fun resolveStyleType(type: BubbleType, bubbleDistinctionEnabled: Boolean): BubbleType =
             if (bubbleDistinctionEnabled) type else BubbleType.DIALOGUE

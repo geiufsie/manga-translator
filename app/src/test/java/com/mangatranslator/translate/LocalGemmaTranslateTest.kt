@@ -26,7 +26,10 @@ class LocalGemmaTranslateTest {
 
         override fun hasModel(): Boolean = ready
 
-        override suspend fun translateBatch(texts: List<String>): List<String> {
+        override suspend fun translateBatch(
+            texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?
+        ): List<String> {
             calls++
             lastTexts = texts
             throwOnCall?.let { throw it }
@@ -35,9 +38,10 @@ class LocalGemmaTranslateTest {
 
         override suspend fun translateBatchStreaming(
             texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?,
             onPartialResult: suspend (index: Int, translation: String) -> Unit
         ): List<String> {
-            val res = translateBatch(texts)
+            val res = translateBatch(texts, mangaHistory)
             res.forEachIndexed { i, s -> onPartialResult(i, s) }
             return res
         }
@@ -180,7 +184,10 @@ class LocalGemmaTranslateTest {
     fun router_aiOfflineFallback_prefersGemma4WhenEnabledAndFallsBackToGoogleWhenDisabled() = runBlocking {
         val prefs = fakePrefs()
         val failingGemini = object : GeminiTranslateClient(listOf("AIzaFakeKey1234567890"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> =
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> =
                 throw java.io.IOException("No network")
         }
         val local = FakeLocalGemmaClient(ready = true) { texts -> texts.map { "G4 Xin chào" } }

@@ -249,6 +249,38 @@ class InpaintMaskOpsTest {
     }
 
     @Test
+    fun clusterMaskRois_coalescesSameTallBubbleWithinCapAndKeepsSeparateBubblesDistinct() {
+        val w = 1000
+        val h = 1000
+        val mask = BooleanArray(w * h)
+        // One tall bubble (100..220, 100..550) -> 450px tall (> 368px native span, <= 600px cap)
+        for (y in 120 until 150) for (x in 130 until 170) mask[y * w + x] = true
+        for (y in 510 until 540) for (x in 130 until 170) mask[y * w + x] = true
+        // Separate bubble far enough horizontally (500..620, 120..540) -> different owner & > 368px apart
+        for (y in 120 until 150) for (x in 530 until 570) mask[y * w + x] = true
+        for (y in 510 until 540) for (x in 530 until 570) mask[y * w + x] = true
+
+        // Without sameBubbleBounds: 4 separate clusters (both bubbles split in half)
+        val ungrouped = InpaintMaskOps.clusterMaskRois(mask, w, h, cropSize = 512, minContext = 72)
+        assertEquals(4, ungrouped.clusters.size)
+
+        // With sameBubbleBounds: each tall bubble merges into 1 cluster -> 2 total (NOT 4!)
+        val bounds = listOf(
+            InpaintMaskOps.RoiBox(100, 100, 220, 560),
+            InpaintMaskOps.RoiBox(500, 100, 620, 560)
+        )
+        val grouped = InpaintMaskOps.clusterMaskRois(
+            mask, w, h, cropSize = 512, minContext = 72,
+            sameBubbleBounds = bounds,
+            maxSameBubbleSpan = 600
+        )
+        assertEquals(2, grouped.clusters.size)
+        val sorted = grouped.clusters.sortedBy { it.box.x0 }
+        assertEquals(2, sorted[0].componentIds.size)
+        assertEquals(2, sorted[1].componentIds.size)
+    }
+
+    @Test
     fun erodeSquare_shrinksByExactRadiusAndTreatsBoundsAsFalse() {
         val w = 20
         val h = 20
@@ -425,5 +457,527 @@ class InpaintMaskOpsTest {
         assertFalse("Right border wall must be blocked", expanded[7 * w + 20])
         assertFalse("Outside left must not leak", expanded[7 * w + 8])
         assertFalse("Outside right must not leak", expanded[7 * w + 21])
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_handlesEmptyAllHoleAndPreservesNonHoleBitExact() {
+        val w = 20
+        val h = 20
+        val original = IntArray(w * h) { i ->
+            val r = (i * 7) and 0xFF
+            val g = (i * 13) and 0xFF
+            val b = (i * 29) and 0xFF
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        // Empty mask: identical
+        val copyEmpty = original.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(copyEmpty, BooleanArray(w * h), w, h)
+        for (i in original.indices) assertEquals(original[i], copyEmpty[i])
+
+        // All-hole mask: no crash, unchanged
+        val copyAll = original.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(copyAll, BooleanArray(w * h) { true }, w, h)
+        for (i in original.indices) assertEquals(original[i], copyAll[i])
+
+        // Partial hole: every non-hole pixel remains bit-exact untouched
+        val hole = BooleanArray(w * h)
+        for (y in 6..13) for (x in 7..12) hole[y * w + x] = true
+        val copyPartial = original.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(copyPartial, hole, w, h, radius = 5)
+        for (i in original.indices) {
+            if (!hole[i]) {
+                assertEquals("Non-hole pixel $i mutated", original[i], copyPartial[i])
+            } else {
+                assertEquals("Inpainted pixel $i must be opaque", 0xFF, (copyPartial[i] ushr 24) and 0xFF)
+            }
+        }
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_reconstructsFlatAndSmoothLinearGradientAccurately() {
+        val w = 80
+        val h = 60
+        // Smooth horizontal gradient from 40 to 200 (step ~2.03/px)
+        val truth = IntArray(w * h) { idx ->
+            val x = idx % w
+            val v = (40 + (x * 160) / (w - 1)).coerceIn(0, 255)
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        val pixels = truth.copyOf()
+        val hole = BooleanArray(w * h)
+        for (y in 20..39) {
+            for (x in 30..45) {
+                hole[y * w + x] = true
+                pixels[y * w + x] = 0xFF000000.toInt() // destroyed by text
+            }
+        }
+
+        InpaintMaskOps.inpaintTeleaInPlace(pixels, hole, w, h, radius = 5)
+
+        var absErrSum = 0L
+        var count = 0
+        for (i in pixels.indices) {
+            if (!hole[i]) continue
+            val pr = (pixels[i] ushr 16) and 0xFF
+            val pg = (pixels[i] ushr 8) and 0xFF
+            val pb = pixels[i] and 0xFF
+            // Grayscale must be strictly preserved (R == G == B)
+            assertEquals("Expected grayscale R==G at $i", pr, pg)
+            assertEquals("Expected grayscale G==B at $i", pg, pb)
+            val tr = (truth[i] ushr 16) and 0xFF
+            absErrSum += kotlin.math.abs(pr - tr)
+            count++
+        }
+        val mae = absErrSum.toDouble() / count.toDouble()
+        assertTrue("Telea gradient MAE should be very low (< 6.0), got $mae", mae < 6.0)
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_excludeSampleMaskStopsDarkBorderBleedAndFallsBackIfAllExcluded() {
+        val w = 40
+        val h = 30
+        val white = 0xFFFAFAFA.toInt()
+        val black = 0xFF000000.toInt()
+
+        // Left side x=0..5 is black exterior/border; interior x=6..39 is off-white
+        val pixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            if (x <= 5) black else white
+        }
+        val hole = BooleanArray(w * h)
+        for (y in 10..19) {
+            for (x in 6..12) {
+                hole[y * w + x] = true
+                pixels[y * w + x] = black
+            }
+        }
+        val exclude = BooleanArray(w * h) { idx -> (idx % w) <= 5 }
+
+        val withoutExcl = pixels.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(withoutExcl, hole, w, h, radius = 5, excludeSampleMask = null)
+
+        val withExcl = pixels.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(withExcl, hole, w, h, radius = 5, excludeSampleMask = exclude)
+
+        // At x=6 (right next to black border), excluding the border keeps interior clean white!
+        val lumaWithExcl = (withExcl[14 * w + 6] ushr 16) and 0xFF
+        val lumaWithoutExcl = (withoutExcl[14 * w + 6] ushr 16) and 0xFF
+        assertTrue(
+            "excludeSampleMask should prevent dark bleed (with=$lumaWithExcl, without=$lumaWithoutExcl)",
+            lumaWithExcl >= 245 && lumaWithExcl > lumaWithoutExcl + 40
+        )
+        // Border pixels themselves remain untouched
+        assertEquals(black, withExcl[14 * w + 4])
+
+        // Emergency fallback: if ALL known pixels are excluded, hole must still be filled (not stay stale)
+        val tinyW = 12
+        val tinyH = 12
+        val tinyPx = IntArray(tinyW * tinyH) { 0xFF646464.toInt() }
+        val tinyHole = BooleanArray(tinyW * tinyH)
+        tinyHole[6 * tinyW + 6] = true
+        tinyPx[6 * tinyW + 6] = 0xFFFF0000.toInt()
+        val allExcl = BooleanArray(tinyW * tinyH) { !tinyHole[it] }
+        InpaintMaskOps.inpaintTeleaInPlace(tinyPx, tinyHole, tinyW, tinyH, radius = 3, excludeSampleMask = allExcl)
+        assertEquals(0xFF646464.toInt(), tinyPx[6 * tinyW + 6])
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_excludeSampleMaskPreventsCornerBorderBleedAndFillsIsolatedComponent() {
+        // Regression test: when a large hole touches a corner of excluded black border (x<=5 || y<=5),
+        // Eikonal distance from excluded pixels would give (6,6) dist=0.707 and pop it FIRST,
+        // flooding ~48% of the hole black if excluded pixels participated in FMM seeding.
+        val w = 40
+        val h = 40
+        val white = 0xFFFAFAFA.toInt()
+        val black = 0xFF000000.toInt()
+        val px = IntArray(w * h)
+        val hole = BooleanArray(w * h)
+        val excl = BooleanArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                if (x <= 5 || y <= 5) {
+                    px[idx] = black
+                    excl[idx] = true
+                } else {
+                    px[idx] = white
+                }
+                if (x in 6..24 && y in 6..24) {
+                    hole[idx] = true
+                    px[idx] = 0xFF0A0A0A.toInt()
+                }
+            }
+        }
+        InpaintMaskOps.inpaintTeleaInPlace(px, hole, w, h, radius = 5, excludeSampleMask = excl)
+        for (i in px.indices) {
+            if (!hole[i]) continue
+            val r = (px[i] ushr 16) and 0xFF
+            assertTrue("Expected zero dark corner bleed at $i, got luma=$r", r >= 245)
+        }
+        // Border pixels remain bit-exact untouched
+        assertEquals(black, px[2 * w + 2])
+
+        // Two components: one walled off inside excluded gray region, one touching valid white interior
+        val w2 = 60
+        val h2 = 30
+        val gray = 0xFF808080.toInt()
+        val px2 = IntArray(w2 * h2)
+        val hole2 = BooleanArray(w2 * h2)
+        val excl2 = BooleanArray(w2 * h2)
+        for (y in 0 until h2) {
+            for (x in 0 until w2) {
+                val idx = y * w2 + x
+                if (x < 25) {
+                    px2[idx] = gray
+                    excl2[idx] = true
+                } else if (x == 25) {
+                    px2[idx] = black
+                    excl2[idx] = true
+                } else {
+                    px2[idx] = white
+                }
+            }
+        }
+        for (y in 10..14) for (x in 8..12) {
+            hole2[y * w2 + x] = true
+            px2[y * w2 + x] = 0xFFFF0000.toInt()
+        }
+        for (y in 5..24) for (x in 26..38) {
+            hole2[y * w2 + x] = true
+            px2[y * w2 + x] = 0xFFFF0000.toInt()
+        }
+        InpaintMaskOps.inpaintTeleaInPlace(px2, hole2, w2, h2, radius = 5, excludeSampleMask = excl2)
+        val isoR = (px2[12 * w2 + 10] ushr 16) and 0xFF
+        val mainR = (px2[14 * w2 + 26] ushr 16) and 0xFF
+        assertTrue("Isolated component should fall back to gray (~128), got $isoR", isoR in 120..136)
+        assertTrue("Main component touching border should stay white (~250), got $mainR", mainR >= 245)
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_preventsRainbowChromaExplosionOnNearNeutralGradientAndPreservesColorGradient() {
+        val w = 160
+        val h = 120
+        val px = IntArray(w * h)
+        val hole = BooleanArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val dx = (x - w * 0.5) / (w * 0.5)
+                val dy = (y - h * 0.5) / (h * 0.5)
+                val t = kotlin.math.min(1.0, kotlin.math.sqrt(dx * dx + dy * dy))
+                val r = (92 - 66 * t).toInt()
+                val g = (96 - 68 * t).toInt()
+                val b = (106 - 70 * t).toInt()
+                val idx = y * w + x
+                px[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                if (y in 40..75 && x in 40..120) {
+                    hole[idx] = true
+                    px[idx] = 0xFFFFFFFF.toInt()
+                }
+                // Simulate 1px colored AA/JPEG fringe right outside hole boundary
+                if (y == 76 && x in 55..105 && x % 4 == 0) {
+                    val fr = (r + 8).coerceIn(0, 255)
+                    val fg = (g - 6).coerceIn(0, 255)
+                    val fb = (b + 4).coerceIn(0, 255)
+                    px[idx] = (0xFF shl 24) or (fr shl 16) or (fg shl 8) or fb
+                }
+            }
+        }
+        InpaintMaskOps.inpaintTeleaInPlace(px, hole, w, h, radius = 5)
+        var maxChroma = 0
+        var maxAbsRG = 0
+        for (i in px.indices) {
+            if (!hole[i]) continue
+            val r = (px[i] ushr 16) and 0xFF
+            val g = (px[i] ushr 8) and 0xFF
+            val b = px[i] and 0xFF
+            val ch = maxOf(r, g, b) - minOf(r, g, b)
+            val absRg = kotlin.math.abs(r - g)
+            if (ch > maxChroma) maxChroma = ch
+            if (absRg > maxAbsRG) maxAbsRG = absRg
+        }
+        assertTrue("Expected no rainbow chroma explosion (<= 18), got $maxChroma", maxChroma <= 18)
+        assertTrue("Expected neutral R-G preserved (<= 8), got $maxAbsRG", maxAbsRG <= 8)
+
+        // Ensure true 2D color gradient still reconstructs accurately
+        val cw = 60
+        val chh = 60
+        val truth = IntArray(cw * chh)
+        val cpx = IntArray(cw * chh)
+        val chole = BooleanArray(cw * chh)
+        for (y in 0 until chh) {
+            for (x in 0 until cw) {
+                val r = 40 + (x * 160) / (cw - 1)
+                val g = 40 + (y * 160) / (chh - 1)
+                val b = 120 + ((x + y) * 60) / (cw + chh - 2)
+                val idx = y * cw + x
+                truth[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                cpx[idx] = truth[idx]
+                if (y in 15..44 && x in 15..44) {
+                    chole[idx] = true
+                    cpx[idx] = 0xFF000000.toInt()
+                }
+            }
+        }
+        InpaintMaskOps.inpaintTeleaInPlace(cpx, chole, cw, chh, radius = 5)
+        var err = 0L
+        var cnt = 0
+        for (i in cpx.indices) {
+            if (!chole[i]) continue
+            err += kotlin.math.abs(((cpx[i] ushr 16) and 0xFF) - ((truth[i] ushr 16) and 0xFF))
+            err += kotlin.math.abs(((cpx[i] ushr 8) and 0xFF) - ((truth[i] ushr 8) and 0xFF))
+            err += kotlin.math.abs((cpx[i] and 0xFF) - (truth[i] and 0xFF))
+            cnt += 3
+        }
+        val mae = err.toDouble() / cnt.toDouble()
+        assertTrue("2D color gradient MAE should stay very low (< 2.5), got $mae", mae < 2.5)
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_handlesSharpCheckerboardAndMultipleComponentsWithoutArtifacts() {
+        val w = 64
+        val h = 64
+        val white = 0xFFEEEEEE.toInt()
+        val dark = 0xFF404040.toInt()
+        val pixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (((x / 4) + (y / 4)) % 2 == 0) white else dark
+        }
+        val hole = BooleanArray(w * h)
+        // Two separate masked text strokes
+        for (y in 18..42) for (x in 16..22) {
+            hole[y * w + x] = true
+            pixels[y * w + x] = 0xFF000000.toInt()
+        }
+        for (y in 20..44) for (x in 38..44) {
+            hole[y * w + x] = true
+            pixels[y * w + x] = 0xFFFFFFFF.toInt()
+        }
+        val startNs = System.nanoTime()
+        InpaintMaskOps.inpaintTeleaInPlace(pixels, hole, w, h, radius = 5)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        for (i in pixels.indices) {
+            if (!hole[i]) continue
+            assertEquals(0xFF, (pixels[i] ushr 24) and 0xFF)
+            val luma = (pixels[i] ushr 16) and 0xFF
+            // Clamped inside source range (no extreme ringing outside 0x40..0xEE)
+            assertTrue("Unexpected extreme overshoot $luma at $i", luma in 0x35..0xF5)
+        }
+        assertTrue("Telea on 64x64 should be fast (< 500ms), got ${elapsedMs}ms", elapsedMs < 500L)
+    }
+
+    @Test
+    fun classifySmoothBackground_routesSmoothGradientsToTelea() {
+        val w = 100
+        val h = 80
+        val bubbleMask = BooleanArray(w * h) { true }
+        val textMask = BooleanArray(w * h)
+        for (y in 28..52) for (x in 30..70) textMask[y * w + x] = true
+
+        // 1. Vertical warm-to-cool smooth gradient (#1) + 3px black border outside inner erosion
+        val warmGrad = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3 || textMask[idx]) {
+                0xFF000000.toInt()
+            } else {
+                val t = y.toFloat() / (h - 1).toFloat()
+                val r = (248 - 40 * t).toInt()
+                val g = (228 - 10 * t).toInt()
+                val b = (202 + 40 * t).toInt()
+                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        val r1 = InpaintMaskOps.classifySmoothBackground(warmGrad, bubbleMask, textMask, w, h)
+        assertTrue("Smooth warm-to-cool gradient (#1) should route to TELEA: $r1", r1.isSmooth)
+
+        // 2. Dark radial gradient (#5)
+        val darkGrad = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (textMask[idx]) {
+                0xFFFFFFFF.toInt()
+            } else {
+                val dx = (x - w * 0.5) / (w * 0.5)
+                val dy = (y - h * 0.5) / (h * 0.5)
+                val t = kotlin.math.min(1.0, kotlin.math.sqrt(dx * dx + dy * dy))
+                val v = (92 - 66 * t).toInt().coerceIn(0, 255)
+                (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        }
+        val r5 = InpaintMaskOps.classifySmoothBackground(darkGrad, bubbleMask, textMask, w, h)
+        assertTrue("Dark radial gradient (#5) should route to TELEA: $r5", r5.isSmooth)
+
+        // 3. Corner border-touching smooth gradient (#7)
+        val cornerGrad = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x < 4 || y < 4 || textMask[idx]) {
+                0xFF000000.toInt()
+            } else {
+                val r = (250 - (x * 40) / w).coerceIn(0, 255)
+                val g = (232 - (y * 25) / h).coerceIn(0, 255)
+                val b = (210 + (x * 30) / w).coerceIn(0, 255)
+                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        val r7 = InpaintMaskOps.classifySmoothBackground(cornerGrad, bubbleMask, textMask, w, h)
+        assertTrue("Corner border-touching gradient (#7) should route to TELEA: $r7", r7.isSmooth)
+    }
+
+    @Test
+    fun classifySmoothBackground_routesTexturedRuledAndDetailedArtToHayai() {
+        val w = 100
+        val h = 80
+        val bubbleMask = BooleanArray(w * h) { true }
+        val textMask = BooleanArray(w * h)
+        for (y in 28..52) for (x in 30..70) textMask[y * w + x] = true
+
+        // #2 Halftone screentone
+        val tone = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x % 4 == 0 && y % 4 == 0) 0xFF404040.toInt() else 0xFFEFEFEF.toInt()
+        }
+        val r2 = InpaintMaskOps.classifySmoothBackground(tone, bubbleMask, textMask, w, h)
+        assertFalse("Screentone (#2) must route to HAYAI: $r2", r2.isSmooth)
+
+        // #3 Diagonal action speedlines
+        val speedlines = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if ((x + y) % 6 < 2) 0xFF101010.toInt() else 0xFFF8F8F8.toInt()
+        }
+        val r3 = InpaintMaskOps.classifySmoothBackground(speedlines, bubbleMask, textMask, w, h)
+        assertFalse("Speedlines (#3) must route to HAYAI: $r3", r3.isSmooth)
+
+        // #4 Multi-color sharp horizon (sky -> bright sun -> dark hill)
+        val horizon = IntArray(w * h) { idx ->
+            val y = idx / w
+            when {
+                y < 40 -> 0xFF6B8FD6.toInt()
+                y < 44 -> 0xFFFDF0B0.toInt()
+                else -> 0xFF3E3B52.toInt()
+            }
+        }
+        val r4 = InpaintMaskOps.classifySmoothBackground(horizon, bubbleMask, textMask, w, h)
+        assertFalse("Sharp color horizon (#4) must route to HAYAI: $r4", r4.isSmooth)
+
+        // #6 Parchment caption box with horizontal ruled lines
+        val ruled = IntArray(w * h) { idx ->
+            val y = idx / w
+            if (y % 12 == 0) 0xFF9C8B70.toInt() else 0xFFE8DAC0.toInt()
+        }
+        val r6 = InpaintMaskOps.classifySmoothBackground(ruled, bubbleMask, textMask, w, h)
+        assertFalse("Ruled caption box (#6) must route to HAYAI to keep lines crisp: $r6", r6.isSmooth)
+
+        // Floating colored-outline text over detailed manga panel borders & hatching
+        // ("The History of Manga" case)
+        val mangaArt = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                x == 18 || x == 19 || x == 78 || x == 79 -> 0xFF151515.toInt() // panel frame
+                x in 20..50 && (x * 2 + y) % 5 == 0 -> 0xFF454545.toInt()      // hair/hatching
+                textMask[idx] -> 0xFFB8E850.toInt()                             // lime-outlined text
+                else -> 0xFFF4F4F4.toInt()
+            }
+        }
+        val rArt = InpaintMaskOps.classifySmoothBackground(mangaArt, bubbleMask, textMask, w, h)
+        assertFalse("Floating text over detailed manga art must route to HAYAI: $rArt", rArt.isSmooth)
+    }
+
+    @Test
+    fun classifySmoothBackground_handlesTinyAndDegenerateInputsSafely() {
+        val tiny = IntArray(16) { 0xFFFFFFFF.toInt() }
+        val rTiny = InpaintMaskOps.classifySmoothBackground(
+            tiny,
+            BooleanArray(16) { true },
+            BooleanArray(16),
+            4,
+            4
+        )
+        assertFalse("Tiny crop must safely fall back to HAYAI", rTiny.isSmooth)
+
+        // Nearly full text mask (too few background samples) -> safely return isSmooth=false
+        val w = 40
+        val h = 40
+        val px = IntArray(w * h) { 0xFFF0F0F0.toInt() }
+        val bMask = BooleanArray(w * h) { true }
+        val tMask = BooleanArray(w * h) { true }
+        tMask[20 * w + 20] = false
+        val rNoSample = InpaintMaskOps.classifySmoothBackground(px, bMask, tMask, w, h)
+        assertFalse("Insufficient background sample must safely fall back to HAYAI", rNoSample.isSmooth)
+    }
+
+    @Test
+    fun inpaintTeleaInPlace_gradientSlotReuseAndPass1Fallback() {
+        val w = 64
+        val h = 64
+        val px = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val r = (40 + x * 2).coerceIn(0, 255)
+            val g = (60 + y * 2).coerceIn(0, 255)
+            val b = (100 + x + y).coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val orig = px.copyOf()
+        val hole = BooleanArray(w * h)
+        for (y in 20..44) for (x in 20..44) hole[y * w + x] = true
+
+        InpaintMaskOps.inpaintTeleaInPlace(px, hole, w, h, radius = 5)
+        // Pixels outside hole must be bit-exact untouched
+        for (i in px.indices) {
+            if (!hole[i]) assertEquals("Non-hole pixel altered at $i", orig[i], px[i])
+        }
+        // Center pixel of smooth linear gradient should be reconstructed accurately
+        val center = px[32 * w + 32]
+        val origC = orig[32 * w + 32]
+        val maxErr = maxOf(
+            kotlin.math.abs(((center ushr 16) and 0xFF) - ((origC ushr 16) and 0xFF)),
+            kotlin.math.abs(((center ushr 8) and 0xFF) - ((origC ushr 8) and 0xFF)),
+            kotlin.math.abs((center and 0xFF) - (origC and 0xFF))
+        )
+        assertTrue("Expected smooth gradient reconstruction error <= 6, got $maxErr", maxErr <= 6)
+
+        // All non-hole pixels excluded -> pass 1 fallback must still fill the hole cleanly
+        val excludeAll = BooleanArray(w * h) { !hole[it] }
+        val px2 = orig.copyOf()
+        InpaintMaskOps.inpaintTeleaInPlace(px2, hole, w, h, radius = 5, excludeSampleMask = excludeAll)
+        val c2 = px2[32 * w + 32]
+        assertEquals("Pass-1 fallback should match unexcluded Telea result", center, c2)
+    }
+
+    @Test
+    fun expandWhiteHalo_respectsExactBfsMaxStepsAndBarrier() {
+        val w = 25
+        val h = 11
+        val white = 0xFFFFFFFF.toInt()
+        val px = IntArray(w * h) { white }
+        val base = BooleanArray(w * h)
+        base[5 * w + 12] = true
+        val barrier = BooleanArray(w * h)
+        for (y in 0 until h) barrier[y * w + 14] = true
+
+        val out = InpaintMaskOps.expandWhiteHalo(
+            baseMask = base,
+            argbPixels = px,
+            w = w,
+            h = h,
+            lumaThreshold = 230,
+            maxSteps = 3,
+            extraMargin = 0,
+            barrierMask = barrier
+        )
+        // Left side expands exactly 3 steps (12 -> 11, 10, 9), NOT 8
+        assertTrue(out[5 * w + 9])
+        assertFalse(out[5 * w + 8])
+        // Right side stops before barrier at x=14
+        assertTrue(out[5 * w + 13])
+        assertFalse(out[5 * w + 14])
+        assertFalse(out[5 * w + 15])
     }
 }

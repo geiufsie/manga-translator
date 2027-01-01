@@ -274,4 +274,37 @@ class QuickPanelLayoutHelperTest {
         assertEquals("14sp · Tự quét 1s", QuickPanelLayoutHelper.vnDetailSummary(14f, true, 1000L, false))
         assertEquals("Auto · Auto 0.5s", QuickPanelLayoutHelper.vnDetailSummary(0f, true, 500L, true))
     }
+
+    @Test
+    fun `clampTabIndex supports 5-tab browser settings and clamps out-of-range indices`() {
+        assertEquals(5, QuickPanelLayoutHelper.BROWSER_TAB_COUNT)
+        for (i in 0 until QuickPanelLayoutHelper.BROWSER_TAB_COUNT) {
+            assertEquals(i, QuickPanelLayoutHelper.clampTabIndex(i, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+        }
+        assertEquals(0, QuickPanelLayoutHelper.clampTabIndex(-1, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+        assertEquals(0, QuickPanelLayoutHelper.clampTabIndex(5, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+        assertEquals(0, QuickPanelLayoutHelper.clampTabIndex(99, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+    }
+
+    @Test
+    fun `resolveTabSwipeTarget respects custom 5-tab count boundaries`() {
+        assertEquals(4, QuickPanelLayoutHelper.resolveTabSwipeTarget(3, -200f, 0f, 1000, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+        assertEquals(4, QuickPanelLayoutHelper.resolveTabSwipeTarget(4, -200f, -900f, 1000, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+        assertEquals(3, QuickPanelLayoutHelper.resolveTabSwipeTarget(4, 200f, 0f, 1000, QuickPanelLayoutHelper.BROWSER_TAB_COUNT))
+    }
+
+    @Test
+    fun `browser mode hides overlay-only fan tab, font size stepper, font import, and night filter fix`() {
+        assertTrue(QuickPanelLayoutHelper.shouldShowFanTab(isBrowserMode = false))
+        assertFalse(QuickPanelLayoutHelper.shouldShowFanTab(isBrowserMode = true))
+
+        assertTrue(QuickPanelLayoutHelper.shouldShowFontSizeStepper(isBrowserMode = false))
+        assertFalse(QuickPanelLayoutHelper.shouldShowFontSizeStepper(isBrowserMode = true))
+
+        assertTrue(QuickPanelLayoutHelper.shouldShowFontImportAction(isBrowserMode = false))
+        assertFalse(QuickPanelLayoutHelper.shouldShowFontImportAction(isBrowserMode = true))
+
+        assertTrue(QuickPanelLayoutHelper.shouldShowNightFilterFix(isBrowserMode = false))
+        assertFalse(QuickPanelLayoutHelper.shouldShowNightFilterFix(isBrowserMode = true))
+    }
 }

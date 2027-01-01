@@ -419,7 +419,10 @@ class BubbleDistinctionTest {
         val nvidia = NvidiaNimTranslateClient(emptyList(), prefs)
         val localGemma = object : LocalGemmaTranslateClient() {
             override fun hasModel() = true
-            override suspend fun translateBatch(texts: List<String>) = texts.map { "Xin chào" }
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ) = texts.map { "Xin chào" }
         }
         val google = object : GoogleTranslateClient() {
             override suspend fun translateBatch(texts: List<String>) = texts

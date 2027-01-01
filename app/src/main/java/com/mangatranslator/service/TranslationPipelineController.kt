@@ -201,7 +201,10 @@ internal class TranslationPipelineController(
                     capturedBitmap
                 }
 
-                if (ocrRouter.selectedLanguage == SourceLanguage.ENGLISH || ocrRouter.selectedLanguage == SourceLanguage.CHINESE) {
+                if (ocrRouter.selectedLanguage == SourceLanguage.ENGLISH ||
+                    ocrRouter.selectedLanguage == SourceLanguage.CHINESE ||
+                    ocrRouter.selectedLanguage == SourceLanguage.KOREAN
+                ) {
                     runEnCnPipeline(this@launch, fullBitmap, inpaintBitmap, snap, timings, res)
                 } else {
                     runJpPipeline(this@launch, fullBitmap, inpaintBitmap, snap, timings, res)
@@ -287,6 +290,7 @@ internal class TranslationPipelineController(
         res: PipelineResources
     ) = with(service) {
         val isChinese = ocrRouter.selectedLanguage == SourceLanguage.CHINESE
+        val isKorean = ocrRouter.selectedLanguage == SourceLanguage.KOREAN
         val zone = cropDetectZone(fullBitmap, "EN/CN")
         val zoneTop = zone.top
         val zoneBot = zone.bottom
@@ -409,7 +413,19 @@ internal class TranslationPipelineController(
         }.filter { it.inZone() }
         Log.d("MangaTranslator", "EN Panel-await: ${msPanelWaitEn}ms (panels=${debug.panelBoxes.size})")
 
-        val ocrResults = sortReadingOrder(allResultsEn, debug.panelBoxes, comicMode)
+        val prefOrderMode = com.mangatranslator.browser.BrowserStorage.getReadingOrderMode(
+            service.getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+        val useWebtoonOrder = (prefOrderMode == com.mangatranslator.browser.BrowserStorage.MODE_WEBTOON) ||
+            (isKorean && !com.mangatranslator.browser.BrowserStorage.hasExplicitReadingOrderMode(
+                service.getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+            ))
+        val ocrResults = DetectionSortUtils.sortReadingOrder(
+            results = allResultsEn,
+            panelBoxes = debug.panelBoxes,
+            comicMode = !useWebtoonOrder && (comicMode || prefOrderMode == com.mangatranslator.browser.BrowserStorage.MODE_COMIC),
+            webtoonMode = useWebtoonOrder
+        )
         if (ocrResults.isEmpty()) {
             withContext(Dispatchers.Main) { service.showErrorCode(ErrorCode.OCR_EMPTY.code) }
             return
@@ -570,7 +586,14 @@ internal class TranslationPipelineController(
         }.filter { it.inZone() }
         Log.d("MangaTranslator", "JP Panel-await: ${msPanelWaitJp}ms (panels=${debug.panelBoxes.size})")
 
-        val jpOcrResults = sortReadingOrder(allResults, debug.panelBoxes, comicMode)
+        val jpOrderPrefs = service.getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+        val jpOrderMode = com.mangatranslator.browser.BrowserStorage.getReadingOrderMode(jpOrderPrefs)
+        val jpOcrResults = DetectionSortUtils.sortReadingOrder(
+            results = allResults,
+            panelBoxes = debug.panelBoxes,
+            comicMode = comicMode || jpOrderMode == com.mangatranslator.browser.BrowserStorage.MODE_COMIC,
+            webtoonMode = jpOrderMode == com.mangatranslator.browser.BrowserStorage.MODE_WEBTOON
+        )
         val jpValid = jpOcrResults.filter { r ->
             val ok = TextValidator.isValidForJapanese(r.text)
             if (!ok) Log.d("MangaTranslator", "JP TextValidator dropped: '${r.text}' rect=${r.rect}")
@@ -1174,9 +1197,13 @@ internal class TranslationPipelineController(
                 if (text.length >= 2) Pair(cropEntries[idx].first, text) else null
             }
         } else {
-            // EN / CN: PP-OCRv5 full-page (det + rec) — filtered to selected source language
+            // EN / CN / KR: PP-OCRv5 full-page (det + rec) — filtered to selected source language
             val lang = service.ocrRouter.selectedLanguage
-            service.paddleOcrEngine.detectFullPage(masked, minArea = 300).mapNotNull { (rect, text) ->
+            service.paddleOcrEngine.detectFullPage(
+                masked,
+                minArea = 300,
+                isKorean = lang == SourceLanguage.KOREAN
+            ).mapNotNull { (rect, text) ->
                 val filtered = com.mangatranslator.ocr.PaddleOcrUtils.filterByLanguage(text, lang)
                 if (filtered.isBlank()) null
                 else Pair(Rect(rect.left, rect.top + zoneTop, rect.right, rect.bottom + zoneTop), filtered)

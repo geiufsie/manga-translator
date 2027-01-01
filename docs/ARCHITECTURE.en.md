@@ -38,7 +38,7 @@ BubbleOverlayRenderer + BubbleOverlapResolver (overlay rendering + overlap resol
 | File | Responsibility |
 |---|---|
 | `App.kt` | `Application` initialization and app-wide lifecycle configuration. |
-| `MainActivity.kt` | Main screen handling `MediaProjection` and `SYSTEM_ALERT_WINDOW` permissions and starting/stopping `OverlayService`. |
+| `MainActivity.kt` | Default launcher entry that opens `BrowserActivity` directly; runs the `POST_NOTIFICATIONS` → `SYSTEM_ALERT_WINDOW` → `MediaProjection` → `OverlayService` flow only when launched with `EXTRA_START_OVERLAY = true` (from the in-browser switcher or `TranslatorTileService`). |
 
 ---
 
@@ -179,7 +179,34 @@ BubbleOverlayRenderer + BubbleOverlapResolver (overlay rendering + overlap resol
 
 ---
 
-## 10. Testing
+## 10. `browser/` — Embedded Browser, Anti-Blocking & Reader Mode
+
+| File | Main Class / Functions | Description |
+|---|---|---|
+| `BrowserNetworkConfig.kt` | `DohProvider`, `ProxyConfig`, `BrowserNetworkConfig` | Pure-JVM config, HTTPS DoH URL validation, HTTP/SOCKS5 proxy rules, VPN DoH-bypass decision (`shouldInterceptWithDoh`), and address-bar normalization. |
+| `BrowserNetworkManager.kt` | `applySettings(...)`, `refreshVpnState(...)`, `interceptWebViewRequest(...)`, `flushCookies()`, `fetchBytes(...)`, `testConnectivity()` | Manages `OkHttp` + `DnsOverHttps` (with direct bootstrap IPs), monitors system VPN (`TRANSPORT_VPN`) to yield back to native Chromium, syncs/flushes `CookieManager`, and routes `WebView` proxy via `androidx.webkit.ProxyController` (log tag: `MTNetwork`). |
+| `BrowserStorage.kt` | `normalizeBookmarkUrl`, `canonicalUrlKey`, `ensureDefaultBookmarks`, `addOrUpdateBookmark`, `toggleBookmark`, `removeBookmark`, `recordHistory`, `removeHistoryEntry`, `isInlineAutoTranslate`, `isAutoPretranslate`, `getReaderMode` | Persists saved sites (add/edit/delete with URL validation & one-time default seeding), last 30 history entries, inline web translate toggle, and Reader Mode preferences in `SharedPreferences`. |
+| `BrowserStartPageView.kt` | `BrowserStartPageView`, `showBookmarkEditorDialog(...)` | Chrome/Brave-style monochrome dark Start Page with search/URL pill bar, quick `Overlay mode (Visual Novel)` card, speed-dial saved sites grid (add/edit/delete), and compact recent history list. |
+| `BrowserAdBlocker.kt` | `interceptRequest(...)`, `shouldBlockUrl(...)`, `isAdRedirectUrl(...)`, `COSMETIC_HIDE_CSS_JS` | Brave/Cốc Cốc-style built-in ad & tracker blocker: O(labels) domain/subdomain matching, clickjack redirect blocking, conservative cosmetic CSS injection, and per-page/total counters (works with VPN ON/OFF, log tag: `MTAdBlock`). |
+| `BrowserActivity.kt` | `BrowserActivity` | Simplified 1-tab browser launching to the Start Page with toolbar `[‹] [⌂] [Dịch] [URL] [⚙] [⋮]` (`Dịch` defaults OFF), solid non-overlapping network error strip, popup/redirect blocking, and Reader Mode inside `⋮` menu (log tag: `MTBrowser`). |
+| `InlineWebTranslator.kt` | `InlineWebProtocol`, `InlineWebTranslator` | Viewport-prioritized in-place `<img>` replacement using same-origin virtual URLs `/__mt_translated__/<sha256>.jpg` served from `ReaderTranslationCache` (CSP `'self'` friendly, no base64 bloat) with clean restoration including `<picture><source>` (log tag: `MTBrowser`). |
+| `WebPageImageExtractor.kt` | `probePageCount(...)`, `extractChapter(...)`, `parseAndFilterCandidates(...)` | Generic JS DOM extractor supporting `<img>`, lazy-load attributes, `srcset`, and `<canvas>` fallback with dedup and vertical sorting (log tag: `MTExtractor`). |
+| `ReaderTranslationCache.kt` | `buildKey(...)`, `getFile(...)`, `putBytes(...)`, `evictIfNeeded()`, `clear()` | `150 MB` disk LRU cache keyed by `SHA-256` of image URL + translation/render config (log tag: `MTCache`). |
+| `OffscreenBubbleRenderer.kt` | `render(srcBitmap, results, translations, fontConfig)` | Offscreen `Bitmap` renderer reusing `BubbleTextLayoutHelper` and `BubbleOverlapResolver` without `WindowManager` overlays (log tag: `MTOffscreen`). |
+| `PageTranslationEngine.kt` | `PageTranslationEngine`, `SharedPageTranslationEngine` | Standalone AI pipeline holder with single-flight `Semaphore(1)` shared across `BrowserActivity` (inline mode) and `ReaderActivity` so ONNX models are never loaded twice (log tag: `MTEngine`). |
+| `ZoomableImageView.kt` | `ZoomableImageView` | Pinch/double-tap zoom (`1x–3.2x`) cooperating cleanly with parent `RecyclerView` / `ViewPager2`. |
+| `ReaderActivity.kt` | `ReaderActivity` | Native Reader Mode supporting `Webtoon` (`RecyclerView`) and `Manga`/`Comic` (`ViewPager2`), tap-to-toggle Original/Translated, and `+2` page background pre-translate (log tag: `MTReader`). |
+| `BrowserSettingsSheet.kt` | `show(...)` | In-Activity settings sheet reusing `QuickPanelUiKit` and shared `manga_translator_prefs` (optional Overlay mode switcher, languages, engine, API keys, pre-translate, inpaint/fonts, DoH/Proxy, cache clearing). |
+
+### Logcat Debugging Tags
+
+```powershell
+adb logcat -s MTBrowser MTAdBlock MTReader MTNetwork MTExtractor MTCache MTOffscreen MTEngine
+```
+
+---
+
+## 11. Testing
 
 Run all unit tests and build a debug APK:
 

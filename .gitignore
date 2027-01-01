@@ -39,6 +39,7 @@ app/src/main/assets/jp-ocr-fast/
 app/src/main/assets/jp-ocr-accurate/
 app/src/main/assets/en-cn-ocr/
 app/src/main/assets/en-ocr-corrector/
+app/src/main/assets/ko-ocr/
 app/src/main/assets/inpaint/
 
 # Commercial fonts (excluded from public repo to avoid license issues)
@@ -49,3 +50,7 @@ app/src/main/assets/fonts/
 **/__pycache__/
 *.pyc
 *.zip
+
+# Local Android emulator system image & AVD storage
+.android_emulator/
+emulator_shots/

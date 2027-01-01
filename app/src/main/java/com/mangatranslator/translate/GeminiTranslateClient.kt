@@ -21,9 +21,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: SharedPreferences) {
 
-    private val apiKeys = java.util.concurrent.CopyOnWriteArrayList<String>().apply {
-        addAll(initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct())
-    }
+    private val keysLock = Any()
+    @Volatile
+    private var apiKeys: List<String> = initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
 
     companion object {
         val MODEL_CHAIN_SPEED = listOf(
@@ -190,13 +190,35 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
         }
 
     open fun hasKey(): Boolean = apiKeys.any { it.isNotBlank() }
-    fun getKeys(): List<String> = apiKeys.toList()
+    fun getKeys(): List<String> = apiKeys
     fun getKeyCount(): Int = apiKeys.size
     fun addKey(key: String) {
         val safe = ApiKeySanitizer.sanitizeOrNull(key) ?: return
-        if (safe !in apiKeys) apiKeys.add(safe)
+        synchronized(keysLock) {
+            if (safe !in apiKeys) apiKeys = apiKeys + safe
+        }
     }
-    fun removeKey(index: Int) { if (index in apiKeys.indices) apiKeys.removeAt(index) }
+    fun removeKey(index: Int) {
+        synchronized(keysLock) {
+            if (index in apiKeys.indices) {
+                apiKeys = apiKeys.toMutableList().apply { removeAt(index) }
+                if (apiKeys.isEmpty() || currentKeyIdx.get() !in apiKeys.indices) {
+                    currentKeyIdx.set(0)
+                }
+            }
+        }
+    }
+    fun replaceKeys(newKeys: List<String>): Boolean {
+        val sanitized = newKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
+        synchronized(keysLock) {
+            if (apiKeys == sanitized) return false
+            apiKeys = sanitized
+            if (sanitized.isEmpty() || currentKeyIdx.get() !in sanitized.indices) {
+                currentKeyIdx.set(0)
+            }
+            return true
+        }
+    }
 
     /** Kiểm tra key hợp lệ bằng cách gọi models list (không tốn quota). */
     suspend fun testKey(key: String): Result<String> = withContext(Dispatchers.IO) {
@@ -214,7 +236,14 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                         ApiKeyUsageTracker.clearErrors(prefs, safeKey)
                         "Gemini key hợp lệ ✓"
                     }
-                    400  -> error("Lỗi 400: Bad Request (Có thể do VPN 1.1.1.1 hoặc sai định dạng. Message: ${response.body?.string()})")
+                    400  -> {
+                        val safeBody = ApiKeySanitizer.redactSecrets(
+                            response.body?.string().orEmpty(),
+                            knownKeys = listOf(safeKey),
+                            maxLength = 180
+                        )
+                        error("Lỗi 400: Bad Request (Có thể do VPN 1.1.1.1 hoặc sai định dạng. Message: $safeBody)")
+                    }
                     403  -> error("Key bị từ chối — kiểm tra API enabled (403)")
                     429  -> "Key hợp lệ (đang bị rate limit — 429)"
                     else -> error("Lỗi ${response.code}")
@@ -229,11 +258,15 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
     var sourceLanguage: SourceLanguage = SourceLanguage.JAPANESE
     var targetLanguage: TargetLanguage = TargetLanguage.VIETNAMESE
     var vnHistory: List<Pair<String, String>> = emptyList()
-    var mangaHistory: Pair<List<String>, List<String>>? = null
 
     // Body builder dùng chung cho batch và streaming
 
-    private fun buildBody(texts: List<String>, model: String, includeThinkingConfig: Boolean = true): JSONObject = JSONObject().apply {
+    private fun buildBody(
+        texts: List<String>,
+        model: String,
+        includeThinkingConfig: Boolean = true,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): JSONObject = JSONObject().apply {
         put("system_instruction", JSONObject().apply {
             put("parts", JSONArray().apply {
                 put(JSONObject().apply { put("text", buildSystemInstruction()) })
@@ -252,15 +285,14 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                     })
                 }
             } else {
-                val mh = mangaHistory
-                if (mh != null) {
+                if (mangaHistory != null) {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", buildUserPrompt(mh.first)) }) })
+                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", buildUserPrompt(mangaHistory.first)) }) })
                     })
                     put(JSONObject().apply {
                         put("role", "model")
-                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", JSONArray(mh.second).toString()) }) })
+                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", JSONArray(mangaHistory.second).toString()) }) })
                     })
                 }
             }
@@ -305,7 +337,10 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
 
     // Batch (không streaming)
 
-    open suspend fun translateBatch(texts: List<String>): List<String> = withContext(Dispatchers.IO) {
+    open suspend fun translateBatch(
+        texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
         val startModelIdx = checkModelReset()
         val validKeys = apiKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }
@@ -320,7 +355,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
             val isLastModel = (modelIndex == chain.size - 1)
             if (!isLastModel && model in notFoundModels) continue
             try {
-                val (result, usedIdx) = tryAllKeysForModel(validKeys, startKeyIndex, texts, model, isLastModel)
+                val (result, usedIdx) = tryAllKeysForModel(validKeys, startKeyIndex, texts, model, isLastModel, mangaHistory)
                 val nextIdx = (usedIdx + 1) % validKeys.size
                 currentKeyIdx.set(nextIdx)
                 prefs.edit().putInt("keyIdx_gemini", nextIdx).apply()
@@ -351,7 +386,12 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
 
     /** Returns (translations, indexOfSuccessfulKey) */
     private suspend fun tryAllKeysForModel(
-        keys: List<String>, startIdx: Int, texts: List<String>, model: String, isLastModel: Boolean
+        keys: List<String>,
+        startIdx: Int,
+        texts: List<String>,
+        model: String,
+        isLastModel: Boolean,
+        mangaHistory: Pair<List<String>, List<String>>? = null
     ): Pair<List<String>, Int> {
         val endpoint = endpointFor(model)
         val candidates = ApiKeyUsageTracker.getCandidateKeys(keys, startIdx, model = model)
@@ -362,7 +402,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
             val key = candidate.key
             val keyIdx = candidate.originalIndex
             try {
-                val result = doTranslate(key, texts, endpoint, model)
+                val result = doTranslate(key, texts, endpoint, model, mangaHistory = mangaHistory)
                 if (result.any { it.isNotBlank() }) {
                     ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                     return result to keyIdx
@@ -381,7 +421,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                     if (e.httpCode == 503 && isLastModel) {
                         kotlinx.coroutines.delay(1500)
                         try {
-                            val result2 = doTranslate(key, texts, endpoint, model)
+                            val result2 = doTranslate(key, texts, endpoint, model, mangaHistory = mangaHistory)
                             if (result2.any { it.isNotBlank() }) {
                                 ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                                 return result2 to keyIdx
@@ -419,11 +459,12 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
         texts: List<String>,
         endpoint: String,
         model: String,
-        allowThinkingConfig: Boolean = true
+        allowThinkingConfig: Boolean = true,
+        mangaHistory: Pair<List<String>, List<String>>? = null
     ): List<String> {
         val safeKey = ApiKeySanitizer.sanitizeOrNull(apiKey)
             ?: throw TranslationException("API key chứa ký tự không hợp lệ", 401)
-        val body = buildBody(texts, model, includeThinkingConfig = allowThinkingConfig)
+        val body = buildBody(texts, model, includeThinkingConfig = allowThinkingConfig, mangaHistory = mangaHistory)
         val request = Request.Builder()
             .url(endpoint)
             .addHeader("x-goog-api-key", safeKey)
@@ -449,17 +490,18 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                 }
                 400  -> {
                     val errBody = response.body?.string() ?: ""
+                    val safeErr = ApiKeySanitizer.redactSecrets(errBody, listOf(safeKey), maxLength = 240)
                     if (isApiKeyError(400, errBody)) {
-                        throw TranslationException("Gemini: API key không hợp lệ (400): ${errBody.take(180)}", 401)
+                        throw TranslationException("Gemini: API key không hợp lệ (400): ${safeErr.take(180)}", 401)
                     }
                     if (allowThinkingConfig && isThinkingConfigParamError(errBody)) {
                         android.util.Log.w("GeminiTranslate", "$model rejected thinkingConfig (400) — retrying without thinkingConfig")
-                        return@executeCancellable doTranslate(apiKey, texts, endpoint, model, allowThinkingConfig = false)
+                        return@executeCancellable doTranslate(apiKey, texts, endpoint, model, allowThinkingConfig = false, mangaHistory = mangaHistory)
                     }
-                    throw TranslationException("Gemini 400 Bad Request ($model): $errBody", 400)
+                    throw TranslationException("Gemini 400 Bad Request ($model): $safeErr", 400)
                 }
                 404  -> {
-                    val errBody = response.body?.string() ?: ""
+                    val errBody = ApiKeySanitizer.redactSecrets(response.body?.string() ?: "", listOf(safeKey), maxLength = 240)
                     throw TranslationException("Gemini 404 Model not found ($model): $errBody", 404)
                 }
                 429  -> throw TranslationException("Gemini: Vượt giới hạn request", 429)
@@ -479,6 +521,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
      */
     open suspend fun translateBatchStreaming(
         texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null,
         onPartialResult: suspend (index: Int, translation: String) -> Unit
     ): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
@@ -503,7 +546,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                 val keyIdx = candidate.originalIndex
                 val key = candidate.key
                 try {
-                    val results = doTranslateStreaming(key, texts, endpoint, model, onPartialResult)
+                    val results = doTranslateStreaming(key, texts, endpoint, model, onPartialResult, mangaHistory = mangaHistory)
                     if (results.any { it.isNotBlank() }) {
                         ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                         val nextIdx = (keyIdx + 1) % validKeys.size
@@ -525,7 +568,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                     // Lỗi kết nối hoặc SocketTimeout: thử lại 1 lần với kết nối mới
                     kotlinx.coroutines.delay(500)
                     try {
-                        val results = doTranslateStreaming(key, texts, endpoint, model, onPartialResult)
+                        val results = doTranslateStreaming(key, texts, endpoint, model, onPartialResult, mangaHistory = mangaHistory)
                         if (results.any { it.isNotBlank() }) {
                             ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                             val nextIdx = (keyIdx + 1) % validKeys.size
@@ -573,7 +616,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                         if (e.httpCode == 503 && isLastModel) {
                             kotlinx.coroutines.delay(1500)
                             try {
-                                val results2 = doTranslateStreaming(key, texts, endpoint, model, onPartialResult)
+                                val results2 = doTranslateStreaming(key, texts, endpoint, model, onPartialResult, mangaHistory = mangaHistory)
                                 if (results2.any { it.isNotBlank() }) {
                                     ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                                     val nextIdx = (keyIdx + 1) % validKeys.size
@@ -642,11 +685,12 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
         endpoint: String,
         model: String,
         onPartialResult: suspend (index: Int, translation: String) -> Unit,
-        allowThinkingConfig: Boolean = true
+        allowThinkingConfig: Boolean = true,
+        mangaHistory: Pair<List<String>, List<String>>? = null
     ): List<String> {
         val safeKey = ApiKeySanitizer.sanitizeOrNull(apiKey)
             ?: throw TranslationException("API key chứa ký tự không hợp lệ", 401)
-        val body = buildBody(texts, model, includeThinkingConfig = allowThinkingConfig)
+        val body = buildBody(texts, model, includeThinkingConfig = allowThinkingConfig, mangaHistory = mangaHistory)
         val request = Request.Builder()
             .url("$endpoint?alt=sse")
             .addHeader("x-goog-api-key", safeKey)
@@ -668,21 +712,22 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
             when (response.code) {
                 400  -> {
                     val errBody = response.body?.string() ?: ""
+                    val safeErr = ApiKeySanitizer.redactSecrets(errBody, listOf(safeKey), maxLength = 240)
                     if (isApiKeyError(400, errBody)) {
-                        throw TranslationException("Gemini: API key không hợp lệ (400): ${errBody.take(180)}", 401)
+                        throw TranslationException("Gemini: API key không hợp lệ (400): ${safeErr.take(180)}", 401)
                     }
                     if (allowThinkingConfig && isThinkingConfigParamError(errBody)) {
                         android.util.Log.w("GeminiTranslate", "$model rejected thinkingConfig in streaming (400) — retrying without thinkingConfig")
                         retryWithoutThinking = true
                         return@executeCancellable
                     }
-                    throw TranslationException("Gemini streaming lỗi 400 ($model): $errBody", 400)
+                    throw TranslationException("Gemini streaming lỗi 400 ($model): $safeErr", 400)
                 }
                 429  -> throw TranslationException("Gemini: Rate limit (streaming)", 429)
                 503  -> throw TranslationException("Gemini: Overloaded (streaming)", 503)
                 200  -> { /* OK, đọc stream */ }
                 else -> {
-                    val errBody = response.body?.string() ?: ""
+                    val errBody = ApiKeySanitizer.redactSecrets(response.body?.string() ?: "", listOf(safeKey), maxLength = 240)
                     throw TranslationException("Gemini streaming lỗi ${response.code}: $errBody", response.code)
                 }
             }
@@ -700,7 +745,11 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                     val errObj = json.optJSONObject("error")
                     if (errObj != null) {
                         streamErrorCode = errObj.optInt("code", 500)
-                        streamErrorMsg = errObj.optString("message", errObj.toString()).take(240)
+                        streamErrorMsg = ApiKeySanitizer.redactSecrets(
+                            errObj.optString("message", errObj.toString()),
+                            listOf(safeKey),
+                            maxLength = 240
+                        )
                         android.util.Log.w("GeminiTranslate", "SSE error chunk ($model): code=$streamErrorCode msg=$streamErrorMsg")
                         continue
                     }
@@ -749,7 +798,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
             }
         }
         if (retryWithoutThinking) {
-            return doTranslateStreaming(apiKey, texts, endpoint, model, onPartialResult, allowThinkingConfig = false)
+            return doTranslateStreaming(apiKey, texts, endpoint, model, onPartialResult, allowThinkingConfig = false, mangaHistory = mangaHistory)
         }
 
         android.util.Log.d("MangaTranslator", "⚡ stream end ($model, finish=$lastFinishReason): nextIndex=$nextIndex texts=${texts.size} accumulated_len=${accumulated.length}")
@@ -782,7 +831,7 @@ open class GeminiTranslateClient(initialKeys: List<String>, private val prefs: S
                 "SSE truncated on $model (finish=, got ${results.count { it.isNotBlank() }}/${texts.size}) — retrying non-streaming"
             )
             try {
-                val nonStream = doTranslate(apiKey, texts, endpointFor(model), model, allowThinkingConfig = allowThinkingConfig)
+                val nonStream = doTranslate(apiKey, texts, endpointFor(model), model, allowThinkingConfig = allowThinkingConfig, mangaHistory = mangaHistory)
                 for (i in results.indices) {
                     val t = nonStream.getOrElse(i) { "" }
                     if (results[i].isBlank() && t.isNotBlank()) {

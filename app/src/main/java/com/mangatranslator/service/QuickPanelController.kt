@@ -22,11 +22,21 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import com.mangatranslator.bubble.BubbleType
 import com.mangatranslator.ocr.SourceLanguage
+import com.mangatranslator.translate.CloudflareTranslateClient
+import com.mangatranslator.translate.EngineStats
+import com.mangatranslator.translate.GoogleTranslateClient
+import com.mangatranslator.translate.GroqTranslateClient
+import com.mangatranslator.translate.LocalGemmaModelDownloader
+import com.mangatranslator.translate.LocalGemmaTranslateClient
+import com.mangatranslator.translate.NvidiaNimTranslateClient
 import com.mangatranslator.translate.TargetLanguage
 import com.mangatranslator.translate.TranslationEngine
+import com.mangatranslator.translate.WordReplacementRule
 import com.mangatranslator.util.UiStrings
 import com.mangatranslator.util.safeAddView
+import kotlinx.coroutines.CoroutineScope
 import kotlin.math.abs
 
 /**
@@ -40,12 +50,15 @@ import kotlin.math.abs
  */
 internal class QuickPanelController(
     internal val service: OverlayService
-) {
-    internal val kit: QuickPanelUiKit = QuickPanelUiKit(service, service::dpToPx)
-    internal val prefs: SharedPreferences
+) : QuickPanelTabHost {
+    override val context: Context get() = service
+    override val kit: QuickPanelUiKit = QuickPanelUiKit(service, service::dpToPx)
+    override val prefs: SharedPreferences
         get() = service.getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+    override val scope: CoroutineScope get() = service.serviceScope
+    override val isBrowserMode: Boolean get() = false
 
-    internal fun dpToPx(dp: Int): Int = service.dpToPx(dp)
+    override fun dpToPx(dp: Int): Int = service.dpToPx(dp)
 
     private var activePanelView: FrameLayout? = null
     private var dismissAnimatedAction: (() -> Unit)? = null
@@ -71,6 +84,7 @@ internal class QuickPanelController(
         openWordReplacementManagerAction = null
         closeSubpageAction = null
         dismissPopupAction = null
+        service.onFontsChanged = null
         try {
             service.windowManager.removeView(view)
         } catch (_: Exception) {
@@ -100,21 +114,264 @@ internal class QuickPanelController(
         statusRefreshAction?.invoke()
     }
 
+    // --- QuickPanelTabHost Implementation (Overlay Mode) ---
+
+    override var sourceLanguage: SourceLanguage
+        get() = service.ocrRouter.selectedLanguage
+        set(value) {
+            service.ocrRouter.selectedLanguage = value
+            service.translationRouter.setSourceLanguage(value)
+            val code = when (value) {
+                SourceLanguage.JAPANESE -> "JP"
+                SourceLanguage.ENGLISH  -> "EN"
+                SourceLanguage.CHINESE  -> "CN"
+                SourceLanguage.KOREAN   -> "KR"
+            }
+            prefs.edit().putString("source_language", code).apply()
+            service.ocrRouter.releaseInactiveSessions()
+            service.cachedLayouts = null
+            service.cachedFrameHash = 0L
+            service.updateLangButton()
+        }
+
+    override var targetLanguage: TargetLanguage
+        get() = service.currentTargetLanguage
+        set(value) {
+            service.currentTargetLanguage = value
+            service.translationRouter.setTargetLanguage(value)
+            prefs.edit().putString("target_language", value.prefCode).apply()
+            service.cachedLayouts = null
+            service.cachedFrameHash = 0L
+        }
+
+    override var activeEngine: TranslationEngine
+        get() = service.translationRouter.activeEngine
+        set(value) {
+            service.translationRouter.activeEngine = value
+            prefs.edit().putString("translation_engine", value.name).apply()
+        }
+
+    override fun engineSummaryModel(engine: TranslationEngine): String = when (engine) {
+        TranslationEngine.GEMINI ->
+            if (service.isGeminiClientInitialized) service.geminiClient.activeModel else "..."
+        TranslationEngine.GROQ ->
+            if (service.isGroqInitialized) service.groqClient.activeModel else "..."
+        TranslationEngine.CLOUDFLARE ->
+            if (service.isCloudflareInitialized) service.cloudflareClient.activeModel.substringAfterLast('/') else "..."
+        TranslationEngine.NVIDIA_NIM ->
+            if (service.isNvidiaNimInitialized) service.nvidiaNimClient.activeModel.substringAfterLast('/') else "..."
+        TranslationEngine.GOOGLE -> ""
+        TranslationEngine.LOCAL_GEMMA4 ->
+            if (service.isLocalGemmaInitialized && service.localGemmaClient.hasModel()) {
+                UiStrings.s("Sẵn sàng", "Ready")
+            } else {
+                UiStrings.s("Chưa có file", "No model")
+            }
+    }
+
+    override fun engineStats(engine: TranslationEngine): EngineStats =
+        service.translationRouter.statsFor(engine)
+
+    override fun keyCount(engine: TranslationEngine): Int = when (engine) {
+        TranslationEngine.GEMINI ->
+            if (service.isGeminiClientInitialized) service.geminiClient.getKeys().size else 0
+        TranslationEngine.GROQ ->
+            if (service.isGroqInitialized) service.groqClient.getKeys().size else 0
+        TranslationEngine.CLOUDFLARE ->
+            if (service.isCloudflareInitialized) service.cloudflareClient.getKeys().size else 0
+        TranslationEngine.NVIDIA_NIM ->
+            if (service.isNvidiaNimInitialized) service.nvidiaNimClient.getKeys().size else 0
+        TranslationEngine.GOOGLE,
+        TranslationEngine.LOCAL_GEMMA4 -> 0
+    }
+
+    override fun googleClient(): GoogleTranslateClient = service.googleClient
+
+    override fun localGemmaClient(): LocalGemmaTranslateClient? =
+        if (service.isLocalGemmaInitialized) service.localGemmaClient else null
+
+    override fun localGemmaDownloader(): LocalGemmaModelDownloader? =
+        if (service.isLocalGemmaInitialized) service.localGemmaDownloader else null
+
+    override fun onHeavyModelPreferenceChanged(qualityOn: Boolean) {
+        prefs.edit().putBoolean("prefer_quality_model", qualityOn).apply()
+        if (service.isGroqInitialized) {
+            service.groqClient.setModel(
+                if (qualityOn) GroqTranslateClient.MODEL_70B else GroqTranslateClient.MODEL_8B
+            )
+        }
+        if (service.isCloudflareInitialized) {
+            service.cloudflareClient.setModel(
+                if (qualityOn) CloudflareTranslateClient.MODEL_QUALITY else CloudflareTranslateClient.MODEL_SPEED
+            )
+        }
+        if (service.isNvidiaNimInitialized) {
+            service.nvidiaNimClient.setModel(
+                if (qualityOn) NvidiaNimTranslateClient.MODEL_QUALITY else NvidiaNimTranslateClient.MODEL_SPEED
+            )
+        }
+        if (service.isGeminiClientInitialized) {
+            service.geminiClient.resetModelIndex()
+        }
+    }
+
+    override var bubbleDistinctionEnabled: Boolean
+        get() = service.translationRouter.bubbleDistinctionEnabled
+        set(value) {
+            service.translationRouter.setBubbleDistinctionEnabled(value)
+            service.bubbleOverlayRenderer.setBubbleDistinctionEnabled(value)
+            prefs.edit().putBoolean("bubble_distinction_enabled", value).apply()
+            service.cachedLayouts = null
+            service.cachedFrameHash = 0L
+        }
+
+    override var streamingEnabled: Boolean
+        get() = service.streamingTranslation
+        set(value) {
+            service.streamingTranslation = value
+            prefs.edit().putBoolean("streaming_translation", value).apply()
+        }
+
+    override var useCacheEnabled: Boolean
+        get() = service.useCache
+        set(value) {
+            service.useCache = value
+            service.translationRouter.useCache = value
+            prefs.edit().putBoolean("use_cache", value).apply()
+            if (!value) {
+                service.cachedLayouts = null
+                service.cachedFrameHash = 0L
+                service.translationRouter.clearVnHistory()
+                service.translationRouter.clearMangaHistory()
+            }
+        }
+
+    override var wordReplacementsEnabled: Boolean
+        get() = service.translationRouter.wordReplacementsEnabled
+        set(value) {
+            service.translationRouter.setWordReplacementsEnabled(value)
+        }
+
+    override var wordReplacementRules: List<WordReplacementRule>
+        get() = service.translationRouter.wordReplacementRules
+        set(value) {
+            service.translationRouter.setWordReplacementRules(value)
+        }
+
+    override fun clearContextHistory() {
+        service.translationRouter.clearVnHistory()
+        service.translationRouter.clearMangaHistory()
+    }
+
+    override fun getFontManager(): FontManager = service.fontManager
+
+    override fun setBubbleFont(type: BubbleType, key: String, tf: Typeface) {
+        service.bubbleOverlayRenderer.setBubbleFontBase(type, tf)
+        service.rebuildTypeface(type)
+    }
+
+    override fun getBubbleFontStyle(type: BubbleType): Int =
+        service.bubbleOverlayRenderer.getBubbleFontStyle(type)
+
+    override fun setBubbleFontStyle(type: BubbleType, style: Int) {
+        service.bubbleOverlayRenderer.setBubbleFontStyle(type, style)
+        service.rebuildTypeface(type)
+    }
+
+    override fun getBubbleFontSizeOverride(type: BubbleType): Float =
+        service.bubbleFontSizeOverrideFor(type)
+
+    override fun setBubbleFontSizeOverride(type: BubbleType, sizeSp: Float) {
+        val sizeKey = service.bubbleFontSizePrefsKey(type)
+        service.bubbleOverlayRenderer.setFontSizeOverride(sizeKey, sizeSp)
+        prefs.edit().putFloat(sizeKey, sizeSp).apply()
+    }
+
+    override var inpaintEnabled: Boolean
+        get() = service.inpaintEnabled
+        set(value) {
+            service.inpaintEnabled = value
+        }
+
+    override var inpaintDilatePx: Int
+        get() = service.inpaintDilatePx
+        set(value) {
+            service.inpaintDilatePx = value
+        }
+
+    override var nightFilterFixEnabled: Boolean
+        get() = service.nightFilterFixEnabled
+        set(value) {
+            service.nightFilterFixEnabled = value
+        }
+
+    override fun setCharacterRelationship(instruction: String, innerThoughts: String) {
+        val relChanged = service.translationRouter.characterRelationship != instruction
+        val innerChanged = service.translationRouter.innerThoughtPronouns != innerThoughts
+        service.translationRouter.setCharacterRelationship(instruction)
+        service.translationRouter.setInnerThoughtPronouns(innerThoughts)
+        if (relChanged || innerChanged) {
+            service.cachedLayouts = null
+            service.cachedFrameHash = 0L
+        }
+    }
+
+    override fun onDisplayOrTranslationChanged(coalesce: Boolean) {
+        if (!coalesce) {
+            service.cachedLayouts = null
+            service.cachedFrameHash = 0L
+            service.clearCachedMasks()
+        }
+    }
+
+    override fun onHeaderNeedsRefresh() {
+        updateStatusSummary()
+    }
+
+    override fun setDismissPopupAction(action: (() -> Boolean)?) {
+        dismissPopupAction = action
+    }
+
     /** Open the API Key Manager inside the current Bottom Sheet. */
-    internal fun openApiManager(onBackRefresh: () -> Unit = {}) {
+    override fun openApiManager(onBackRefresh: () -> Unit) {
         openApiManagerAction?.invoke(onBackRefresh)
     }
 
     /** Open the Word Replacement Manager inside the current Bottom Sheet. */
-    internal fun openWordReplacementManager(onBackRefresh: () -> Unit = {}) {
+    override fun openWordReplacementManager(onBackRefresh: () -> Unit) {
         openWordReplacementManagerAction?.invoke(onBackRefresh)
     }
+
+    override fun launchFontPicker(editType: BubbleType) {
+        val pickIntent = android.content.Intent(service, FilePickerActivity::class.java).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_IMPORT_FONT)
+            putExtra(FilePickerActivity.EXTRA_FONT_TARGET_TYPE, editType.name)
+        }
+        runCatching {
+            service.startActivity(pickIntent)
+        }.onFailure { e ->
+            android.util.Log.w("QuickPanel", "Unable to launch font picker: ${e.message}")
+            android.widget.Toast.makeText(
+                service,
+                UiStrings.s("Không mở được trình chọn file", "Cannot open file picker"),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    override fun registerFontsChangedListener(listener: (() -> Unit)?) {
+        service.onFontsChanged = listener
+    }
+
+    override fun buildFanTabView(): View = buildFanTab()
 
     private fun currentStatusSummary(): String {
         val src = when (service.ocrRouter.selectedLanguage) {
             SourceLanguage.JAPANESE -> "JP"
             SourceLanguage.ENGLISH  -> "EN"
             SourceLanguage.CHINESE  -> "CN"
+            SourceLanguage.KOREAN   -> "KR"
         }
         val tgt = service.currentTargetLanguage.shortCode
         val eng = when (service.translationRouter.activeEngine) {
@@ -616,11 +873,11 @@ internal class QuickPanelController(
             contentArea.scrollTo(0, 0)
 
             val tabView = when (safeIdx) {
-                0 -> buildEngineTab(panelView)
+                0 -> buildEngineTab(this@QuickPanelController, panelView)
                 1 -> buildScanTab()
-                2 -> buildContextTab(panelView)
-                3 -> buildSettingsTab(panelView)
-                else -> buildEngineTab(panelView)
+                2 -> buildContextTab(this@QuickPanelController, panelView)
+                3 -> buildSettingsTab(this@QuickPanelController, panelView)
+                else -> buildEngineTab(this@QuickPanelController, panelView)
             }
             val wrapper = LinearLayout(service).apply {
                 orientation = LinearLayout.VERTICAL
@@ -722,7 +979,7 @@ internal class QuickPanelController(
         openWordReplacementManagerAction = { onBackRefresh ->
             if (activeSubpageView == null) {
                 subpageBackCallback = onBackRefresh
-                val repView = buildWordReplacementManager(onBack = { closeSubpage() })
+                val repView = buildWordReplacementManager(this, onBack = { closeSubpage() })
                 activeSubpageView = repView
                 contentArea.visibility = View.GONE
                 bottomBarWrapper.visibility = View.GONE

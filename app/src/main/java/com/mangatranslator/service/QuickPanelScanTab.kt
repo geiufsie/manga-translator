@@ -36,16 +36,18 @@ internal fun QuickPanelController.buildScanTab(): View {
         col.addView(k.section(
             title = UiStrings.s("Cấu hình quét", "Scan Setup")
         ) { body ->
+            val curOrderMode = com.mangatranslator.browser.BrowserStorage.getReadingOrderMode(this@buildScanTab.prefs)
             body.addView(k.inlineSegmentRow(
                 label = UiStrings.s("Chiều đọc", "Reading Order"),
                 options = listOf(
-                    false to "Manga",
-                    true  to "Comic"
+                    com.mangatranslator.browser.BrowserStorage.MODE_MANGA   to "Manga",
+                    com.mangatranslator.browser.BrowserStorage.MODE_COMIC   to "Comic",
+                    com.mangatranslator.browser.BrowserStorage.MODE_WEBTOON to "Webtoon"
                 ),
-                selected = comicMode
-            ) { isComic ->
-                comicMode = isComic
-                this@buildScanTab.prefs.edit().putBoolean("comic_mode", isComic).apply()
+                selected = curOrderMode
+            ) { mode ->
+                comicMode = (mode == com.mangatranslator.browser.BrowserStorage.MODE_COMIC)
+                com.mangatranslator.browser.BrowserStorage.setReadingOrderMode(this@buildScanTab.prefs, mode)
             })
 
             if (QuickPanelLayoutHelper.shouldShowOcrBackendSelector(ocrRouter.selectedLanguage)) {

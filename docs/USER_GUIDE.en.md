@@ -8,14 +8,49 @@ Translate manga, comics, and Visual Novels directly on your Android screen throu
 
 ---
 
-## 1. Installation & First-Time Permissions
+## 1. Default Launch & On-Demand Overlay Permissions
 
-When opening the app for the first time, grant all **3 permissions** in order:
-1. **Notifications** *(Android 13+)* — keeps the background translation service running reliably.
-2. **Display over other apps** — allows the floating button and translated overlays to render above your reader or browser.
-3. **Screen capture** — captures only when you tap translate; images are processed completely on-device.
+Launching the app opens **directly into the Built-in Browser Start Page** — **no Overlay or Screen Capture permission required** for web reading.
+- **Built-in Browser** *(default)* — mobile-browser-style Start Page (search/URL bar, pinned favorite sites grid with add/edit/delete, recent history), **DoH / Proxy anti-blocking**, **Inline Web Translation**, and **Reader Mode**.
+- **Screen Overlay (Visual Novels / external apps)** — tap **`Chế độ Overlay (Visual Novel)`** directly on the Start Page, inside **`Menu (⋮)`**, or in **`Settings (⚙)`** (or via the Quick Settings tile). Only then does the app request all **3 permissions** in order:
+  1. **Notifications** *(Android 13+)* — keeps the background translation service running reliably.
+  2. **Display over other apps** — allows the floating button and translated overlays to render above your Visual Novel or reader app.
+  3. **Screen capture** — captures only when you tap translate; images are processed completely on-device.
 
-Once granted, the **floating button** appears on screen. Open any reader app or browser and start reading.
+---
+
+## 1B. Using Built-in Browser, Start Page, Anti-Blocking & Reader Mode
+
+1. **Start Page & Minimalist Browser (`BrowserActivity`):**
+   - **Start Page:** shown on launch and whenever you tap the **Home (`⌂`)** button — includes a search/URL pill bar, quick **`Chế độ Overlay (Visual Novel)`** card, a **Saved Sites** speed-dial grid (`+ Thêm trang`, long-press any tile to edit title/URL or remove), and a compact **Recent History** list.
+   - Top bar includes **Back (`‹`)**, **Home (`⌂`)**, **`Dịch`** toggle *(defaults OFF on launch)*, **URL/Search bar**, **Settings (`⚙`)**, and **Menu (`⋮`: Save page / Forward / Reload / Reader Mode / Ad Blocker / Saved sites / History / Overlay mode)**.
+   - **Built-in Ad Blocker (default ON):** blocks ad/tracker/pop-under domains & subdomains, clickjack redirects, and injects conservative cosmetic CSS hiding (similar to Brave/Cốc Cốc). Never blocks manga image CDNs or anti-bot verification hosts, and works identically with VPN ON or OFF. Toggle anytime in **`Menu (⋮)`** or **`⚙ → Privacy`**.
+   - If a website shows a login or bot-verification screen, interact with it directly inside the browser.
+2. **ISP Blocking Protection (`⚙ → Network`):**
+   - **DNS-over-HTTPS (DoH):** defaults to **`Cloudflare (1.1.1.1)`**; switch to `Google (8.8.8.8)`, `AdGuard DNS`, off, or a custom HTTPS DoH URL (presets include direct bootstrap IPs).
+   - **Automatic VPN Bypass:** whenever a system VPN (`tun0`/`TRANSPORT_VPN`) is active, OkHttp DoH interception is bypassed automatically so native Chromium handles cookies, images, and routing directly over the VPN.
+   - **HTTP / SOCKS5 Proxy:** enter protocol, host, and port to route all `WebView` traffic through your proxy (`ProxyController`).
+   - Tap **`Test Connectivity`** to verify status code and latency.
+   - *Technical note:* **DoH** bypasses DNS blocking/poisoning. For **SNI/DPI** blocking, enable **HTTP/SOCKS5 Proxy** or tap **`Open Android Network Settings`** to enable Private DNS or a system VPN (e.g. WARP `1.1.1.1`).
+3. **Inline Web Translation (`Dịch`) & Reader Mode:**
+   - **Inline Web Translation:** tap the **`Dịch`** button next to Home (`⌂`) to scan `<img>` elements directly on the webpage (viewport-prioritized, rolling watcher for virtualized SPAs), translate them using the shared AI pipeline & `150 MB` cache, and swap them in-place via a same-origin virtual URL (`/__mt_translated__/<sha256>.jpg` — CSP `'self'` friendly, no base64 bloat). Turning it OFF immediately restores the original images (including `srcset` and `<picture><source>`).
+   - **Reader Mode:** open via **`Menu (⋮) → Chế độ đọc (Reader)`** to extract pages into the native reader (sharing the same disk cache with inline mode).
+   - **3 layouts:** `Webtoon ↓` (vertical scroll), `Manga (R→L)`, and `Comic (L→R)`.
+   - Single-tap toggles **Original ↔ Translated** per page; double-tap or pinch zooms (`1x–3.2x`).
+   - **Auto Pre-translate** *(enabled by default)* translates the active page plus **2 upcoming pages** in the background, cancels stale jobs when jumping away, and stores rendered pages in a **150 MB disk LRU cache** (clearable in settings).
+
+### Quick Logcat Debugging
+
+```powershell
+adb logcat -s MTBrowser MTAdBlock MTReader MTNetwork MTExtractor MTCache MTOffscreen MTEngine
+```
+
+- `MTAdBlock`: count of blocked ad/tracker requests and redirects per page.
+- `MTNetwork`: active DoH/Proxy mode, HTTP status codes, fetch latency, and connectivity probe *(never prints cookies/API keys)*.
+- `MTBrowser`: page navigation, blocked popups/redirects, DOM image probe counts.
+- `MTExtractor`: extracted chapter page count and sample dimensions.
+- `MTReader` / `MTCache`: cache HIT/MISS, pre-translate window, stale job cancellations, LRU eviction.
+- `MTEngine` / `MTOffscreen`: per-page Detect / OCR / Translate / Render timings.
 
 ---
 

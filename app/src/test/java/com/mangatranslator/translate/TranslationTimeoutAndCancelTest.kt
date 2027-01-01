@@ -5,6 +5,7 @@ import com.mangatranslator.ocr.SourceLanguage
 import com.mangatranslator.util.executeCancellable
 import com.mangatranslator.util.llmHttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,6 +83,7 @@ class TranslationTimeoutAndCancelTest {
         val gemini = object : GeminiTranslateClient(listOf("AIzaFakeKey123456"), prefs) {
             override suspend fun translateBatchStreaming(
                 texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?,
                 onPartialResult: suspend (index: Int, translation: String) -> Unit
             ): List<String> {
                 onPartialResult(0, "Xin chào")
@@ -91,7 +93,10 @@ class TranslationTimeoutAndCancelTest {
         val fallbackCalls = AtomicInteger(0)
         val fallbackBatchSizes = mutableListOf<Int>()
         val groq = object : GroqTranslateClient(listOf("gsk_FakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> {
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> {
                 fallbackCalls.incrementAndGet()
                 fallbackBatchSizes.add(texts.size)
                 return texts.map { "Tạm biệt" }
@@ -120,12 +125,18 @@ class TranslationTimeoutAndCancelTest {
     fun translateBatch_englishToUkrainian_doesNotTriggerFallbackOrError() = runBlocking {
         val prefs = mockPrefs()
         val gemini = object : GeminiTranslateClient(listOf("AIzaFakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> =
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> =
                 listOf("Привіт, світе!", "Як справи сьогодні?")
         }
         val fallbackCalls = AtomicInteger(0)
         val groq = object : GroqTranslateClient(listOf("gsk_FakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> {
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> {
                 fallbackCalls.incrementAndGet()
                 return texts.map { "FALLBACK" }
             }
@@ -154,7 +165,10 @@ class TranslationTimeoutAndCancelTest {
         val prefs = mockPrefs()
         val fallbackCalls = AtomicInteger(0)
         val groq = object : GroqTranslateClient(listOf("gsk_FakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> {
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> {
                 fallbackCalls.incrementAndGet()
                 return texts.map { "FALLBACK" }
             }
@@ -164,7 +178,10 @@ class TranslationTimeoutAndCancelTest {
         val google = GoogleTranslateClient()
 
         val zhGemini = object : GeminiTranslateClient(listOf("AIzaFakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> =
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> =
                 listOf("你好，世界！")
         }
         val zhErrors = mutableListOf<String>()
@@ -178,7 +195,10 @@ class TranslationTimeoutAndCancelTest {
         assertTrue("Expected no error for JP->ZH, got $zhErrors", zhErrors.isEmpty())
 
         val koGemini = object : GeminiTranslateClient(listOf("AIzaFakeKey123456"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> =
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> =
                 listOf("안녕하세요, 세계!")
         }
         val koErrors = mutableListOf<String>()
@@ -191,5 +211,63 @@ class TranslationTimeoutAndCancelTest {
         assertEquals(listOf("안녕하세요, 세계!"), koRouter.translateBatch(listOf("こんにちは、世界！")))
         assertTrue("Expected no error for JP->KO, got $koErrors", koErrors.isEmpty())
         assertEquals(0, fallbackCalls.get())
+    }
+
+    @Test
+    fun translateBatch_overlappingConcurrentCallsPreserveStatsAndHistoryIntegrity() = runBlocking {
+        val prefs = mockPrefs()
+        val seenHistories = java.util.concurrent.CopyOnWriteArrayList<Pair<List<String>, List<String>>?>()
+        val gemini = object : GeminiTranslateClient(listOf("AIzaFakeKey123456"), prefs) {
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> {
+                val snapBefore = mangaHistory?.let { it.first.toList() to it.second.toList() }
+                seenHistories.add(snapBefore)
+                kotlinx.coroutines.delay(5)
+                // Parameter snapshot must never mutate while the request is in flight
+                assertEquals(snapBefore, mangaHistory)
+                if (mangaHistory != null) {
+                    assertEquals(mangaHistory.first.size, mangaHistory.second.size)
+                    for (k in mangaHistory.first.indices) {
+                        assertEquals("DỊCH:${mangaHistory.first[k]}", mangaHistory.second[k])
+                    }
+                }
+                return texts.map { "DỊCH:$it" }
+            }
+        }
+        val groq = GroqTranslateClient(emptyList(), prefs)
+        val cf = CloudflareTranslateClient(emptyList(), prefs)
+        val nim = NvidiaNimTranslateClient(emptyList(), prefs)
+        val google = GoogleTranslateClient()
+        val router = TranslationRouter(gemini, groq, cf, nim, google, prefs).apply {
+            activeEngine = TranslationEngine.GEMINI
+            setSourceLanguage(SourceLanguage.ENGLISH)
+            setTargetLanguage(TargetLanguage.VIETNAMESE)
+            useCache = false
+        }
+
+        // Prime mangaHistory with 2 sequential pages so concurrent calls all observe non-null snapshots
+        router.translateBatch(listOf("Seed A 0", "Seed B 0"))
+        router.translateBatch(listOf("Seed A 1", "Seed B 1"))
+
+        val pageCount = 40
+        val results = kotlinx.coroutines.coroutineScope {
+            (0 until pageCount).map { i ->
+                async(Dispatchers.Default) {
+                    router.translateBatch(listOf("Line A $i", "Line B $i"))
+                }
+            }.map { it.await() }
+        }
+        for (i in 0 until pageCount) {
+            assertEquals(listOf("DỊCH:Line A $i", "DỊCH:Line B $i"), results[i])
+        }
+        val stats = router.statsFor(TranslationEngine.GEMINI)
+        assertEquals(pageCount + 2, stats.total)
+        assertEquals(pageCount + 2, stats.ok)
+        assertEquals(0, stats.fail)
+        assertEquals(pageCount + 2, seenHistories.size)
+        // All 40 concurrent calls must have received non-null immutable snapshots
+        assertTrue("Expected all concurrent calls to receive non-null history snapshots", seenHistories.drop(2).all { it != null })
     }
 }

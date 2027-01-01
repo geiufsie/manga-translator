@@ -8,6 +8,7 @@ Download the models from **[Hugging Face](https://huggingface.co/trungnguyensun/
 | `jp-ocr-accurate/` | `hayai_prefill_int8.onnx`, `hayai_decode_int8.onnx`, `hayai_onnx_config.json`, `pos_embedding.npy`, `tokenizer.json` | Japanese OCR — Hayai OCR v2.7 Supernova INT8 |
 | `jp-ocr-fast/` | `charspot_small.onnx`, `charspot_vocab.json` | Japanese OCR — Charspot Small |
 | `en-cn-ocr/` | `ppocrv5_mobile_det.onnx`, `ppocrv5_mobile_rec.onnx`, `ppocrv5_dict.txt` | English / Chinese OCR & Final Sweep (PP-OCRv5 Mobile) |
+| `ko-ocr/` | `korean_ppocr_rec.onnx`, `korean_dict.txt`, `config.json` | Korean OCR (PP-OCRv5 Korean Mobile, reuses `ppocrv5_mobile_det.onnx`) |
 | `en-ocr-corrector/` | `ocr_corrector_v2.onnx`, `corrector_v2_config.json` | English OCR corrector v2 (optional) |
 | `inpaint/` | `text_segment_fp16.onnx`, `text_inpaint_fp16.onnx` | Text stroke segmentation & Hayai Inpaint Nano |
 | `fonts/` | *(optional `.ttf` / `.otf` files)* | Users can also import custom fonts directly in the app |

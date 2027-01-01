@@ -11,12 +11,12 @@ import com.mangatranslator.util.rethrowIfCancellation
 import com.mangatranslator.util.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -27,9 +27,9 @@ abstract class OpenAiCompatTranslateClient(
     initialKeys: List<String>,
     protected val prefs: SharedPreferences
 ) {
-    protected val apiKeys = CopyOnWriteArrayList<String>().apply {
-        addAll(initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct())
-    }
+    private val keysLock = Any()
+    @Volatile
+    protected var apiKeys: List<String> = initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
 
     internal var customEndpoint: String? = null
     internal var customModelsUrl: String? = null
@@ -44,6 +44,17 @@ abstract class OpenAiCompatTranslateClient(
     protected abstract fun resolveChatEndpoint(rawKey: String): String
     protected abstract fun resolveModelsEndpoint(rawKey: String): String?
     protected open fun extractBearerToken(rawKey: String): String = rawKey
+
+    /** Reject non-HTTPS or malformed endpoints loaded from SharedPreferences so bearer tokens cannot leak over HTTP. */
+    protected fun requireHttpsPrefEndpoint(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val parsed = trimmed.toHttpUrlOrNull()
+            ?: throw TranslationException("$providerName: Endpoint không hợp lệ", 400)
+        if (!parsed.isHttps || parsed.host.isBlank()) {
+            throw TranslationException("$providerName: Endpoint phải sử dụng HTTPS", 400)
+        }
+        return parsed.toString()
+    }
     protected open fun sanitizeModel(model: String?, defaultModel: String): String =
         model?.trim()?.takeIf { it.isNotBlank() } ?: defaultModel
 
@@ -85,16 +96,37 @@ abstract class OpenAiCompatTranslateClient(
     }
 
     open fun hasKey(): Boolean = apiKeys.any { it.isNotBlank() }
-    fun getKeys(): List<String> = apiKeys.toList()
+    fun getKeys(): List<String> = apiKeys
     fun getKeyCount(): Int = apiKeys.size
 
     fun addKey(key: String) {
         val safe = ApiKeySanitizer.sanitizeOrNull(key) ?: return
-        if (safe !in apiKeys) apiKeys.add(safe)
+        synchronized(keysLock) {
+            if (safe !in apiKeys) apiKeys = apiKeys + safe
+        }
     }
 
     fun removeKey(index: Int) {
-        if (index in apiKeys.indices) apiKeys.removeAt(index)
+        synchronized(keysLock) {
+            if (index in apiKeys.indices) {
+                apiKeys = apiKeys.toMutableList().apply { removeAt(index) }
+                if (apiKeys.isEmpty() || currentKeyIdx.get() !in apiKeys.indices) {
+                    currentKeyIdx.set(0)
+                }
+            }
+        }
+    }
+
+    fun replaceKeys(newKeys: List<String>): Boolean {
+        val sanitized = newKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
+        synchronized(keysLock) {
+            if (apiKeys == sanitized) return false
+            apiKeys = sanitized
+            if (sanitized.isEmpty() || currentKeyIdx.get() !in sanitized.indices) {
+                currentKeyIdx.set(0)
+            }
+            return true
+        }
     }
 
     suspend fun testKey(key: String): Result<String> = withContext(Dispatchers.IO) {
@@ -160,7 +192,11 @@ abstract class OpenAiCompatTranslateClient(
                 429 -> "Key hợp lệ (đang bị rate limit — 429)"
                 else -> {
                     val detail = runCatching { resp.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(detail) ?: detail.take(160)
+                    val msg = ApiKeySanitizer.redactSecrets(
+                        extractErrorMessage(detail) ?: detail,
+                        knownKeys = listOf(safeKey, token),
+                        maxLength = 160
+                    )
                     error(if (msg.isNotBlank()) "Lỗi ${resp.code}: $msg" else "Lỗi ${resp.code}")
                 }
             }
@@ -173,12 +209,14 @@ abstract class OpenAiCompatTranslateClient(
     var sourceLanguage: SourceLanguage = SourceLanguage.JAPANESE
     var targetLanguage: TargetLanguage = TargetLanguage.VIETNAMESE
     var vnHistory: List<Pair<String, String>> = emptyList()
-    var mangaHistory: Pair<List<String>, List<String>>? = null
 
     private fun isModelOrServerError(httpCode: Int): Boolean =
         httpCode == 400 || httpCode == 404 || httpCode == 500 || httpCode == 502 || httpCode == 503
 
-    open suspend fun translateBatch(texts: List<String>): List<String> = withContext(Dispatchers.IO) {
+    open suspend fun translateBatch(
+        texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
         val validKeys = apiKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
         if (validKeys.isEmpty()) throw TranslationException("Chưa cài $providerName API key", 401)
@@ -203,7 +241,7 @@ abstract class OpenAiCompatTranslateClient(
                 val keyIdx = candidate.originalIndex
                 val key = candidate.key
                 try {
-                    val result = doTranslate(key, model, texts)
+                    val result = doTranslate(key, model, texts, mangaHistory = mangaHistory)
                     if (result.any { it.isNotBlank() }) {
                         val nextIdx = (keyIdx + 1) % validKeys.size
                         currentKeyIdx.set(nextIdx)
@@ -222,7 +260,7 @@ abstract class OpenAiCompatTranslateClient(
                         if (e.httpCode == 503 && isLastModel) {
                             kotlinx.coroutines.delay(1000)
                             try {
-                                val retryRes = doTranslate(key, model, texts)
+                                val retryRes = doTranslate(key, model, texts, mangaHistory = mangaHistory)
                                 if (retryRes.any { it.isNotBlank() }) {
                                     val nextIdx = (keyIdx + 1) % validKeys.size
                                     currentKeyIdx.set(nextIdx)
@@ -265,7 +303,8 @@ abstract class OpenAiCompatTranslateClient(
         apiKey: String,
         model: String,
         texts: List<String>,
-        allowOptionalFlags: Boolean = true
+        allowOptionalFlags: Boolean = true,
+        mangaHistory: Pair<List<String>, List<String>>? = null
     ): List<String> {
         val safeKey = ApiKeySanitizer.sanitizeOrNull(apiKey)
             ?: throw TranslationException("$providerName: API key chứa ký tự không hợp lệ", 401)
@@ -292,12 +331,11 @@ abstract class OpenAiCompatTranslateClient(
                         })
                     }
                 } else {
-                    val mh = mangaHistory
-                    if (mh != null) {
-                        put(JSONObject().apply { put("role", "user"); put("content", buildUserPrompt(mh.first)) })
+                    if (mangaHistory != null) {
+                        put(JSONObject().apply { put("role", "user"); put("content", buildUserPrompt(mangaHistory.first)) })
                         put(JSONObject().apply {
                             put("role", "assistant")
-                            put("content", JSONObject().apply { put("t", JSONArray(mh.second)) }.toString())
+                            put("content", JSONObject().apply { put("t", JSONArray(mangaHistory.second)) }.toString())
                         })
                     }
                 }
@@ -335,8 +373,8 @@ abstract class OpenAiCompatTranslateClient(
                 401, 403 -> throw TranslationException("$providerName: API key không hợp lệ", response.code)
                 400 -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(errDetail) ?: errDetail
-                    val lower = msg.lowercase()
+                    val rawMsg = extractErrorMessage(errDetail) ?: errDetail
+                    val lower = rawMsg.lowercase()
                     val isModelUnavailable = lower.contains("does not exist") ||
                         lower.contains("not found") ||
                         lower.contains("decommissioned") ||
@@ -346,14 +384,17 @@ abstract class OpenAiCompatTranslateClient(
                         lower.contains("no such model")
                     // Retry without response_format / chat_template_kwargs if the endpoint rejected optional params
                     if (!isModelUnavailable && allowOptionalFlags) {
-                        return@executeCancellable doTranslate(apiKey, model, texts, allowOptionalFlags = false)
+                        return@executeCancellable doTranslate(apiKey, model, texts, allowOptionalFlags = false, mangaHistory = mangaHistory)
                     }
-                    throw TranslationException("$providerName: Model '$model' lỗi (400): $msg", 400)
+                    val safeMsg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey, token), maxLength = 240)
+                    throw TranslationException("$providerName: Model '$model' lỗi (400): $safeMsg", 400)
                 }
                 429 -> throw TranslationException("$providerName: Vượt giới hạn request (rate limit)", 429)
                 else -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull().orEmpty()
-                    val msg = extractErrorMessage(errDetail)
+                    val msg = extractErrorMessage(errDetail)?.let {
+                        ApiKeySanitizer.redactSecrets(it, listOf(safeKey, token), maxLength = 240)
+                    }
                     val suffix = if (!msg.isNullOrBlank()) ": $msg" else ""
                     throw TranslationException("$providerName API lỗi (${response.code})$suffix", response.code)
                 }

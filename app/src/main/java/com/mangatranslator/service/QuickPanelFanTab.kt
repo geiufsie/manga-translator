@@ -100,7 +100,16 @@ internal fun QuickPanelController.buildFanTab(): View {
             setPadding(dpToPx(12), dpToPx(5), dpToPx(12), dpToPx(5))
             setOnClickListener {
                 this@buildFanTab.dismissImmediate()
-                startActivity(Intent(service, FilePickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                runCatching {
+                    startActivity(Intent(service, FilePickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { e ->
+                    android.util.Log.w("QuickPanel", "Unable to launch fan file picker: ${e.message}")
+                    Toast.makeText(
+                        service,
+                        UiStrings.s("Không mở được trình chọn file", "Cannot open file picker"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
 

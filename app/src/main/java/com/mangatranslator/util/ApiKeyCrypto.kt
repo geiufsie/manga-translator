@@ -41,18 +41,54 @@ internal object ApiKeyCrypto {
         val key = resolveKey(createIfMissing = true) ?: return plaintext
         return synchronized(lock) {
             try {
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                val iv = cipher.iv
-                val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-                val combined = ByteArray(iv.size + ciphertext.size)
-                System.arraycopy(iv, 0, combined, 0, iv.size)
-                System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-                PREFIX + Base64.getEncoder().encodeToString(combined)
+                encryptWithKey(plaintext, key)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to encrypt API keys", e)
+                if (testKeyOverride == null && e is java.security.InvalidKeyException) {
+                    Log.w(TAG, "Keystore key invalidated (${e.javaClass.simpleName}) — recreating key for encryption", e)
+                    val freshKey = recreateAndroidKey()
+                    if (freshKey != null) {
+                        return@synchronized encryptWithKey(plaintext, freshKey)
+                    }
+                }
+                Log.e(TAG, "Failed to encrypt API keys: ${e.javaClass.simpleName}: ${e.message}", e)
                 throw e
             }
+        }
+    }
+
+    private fun encryptWithKey(plaintext: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        return PREFIX + Base64.getEncoder().encodeToString(combined)
+    }
+
+    fun recreateAndroidKey(): SecretKey? {
+        if (!hasAndroidKeyStore()) return null
+        return synchronized(lock) {
+            runCatching {
+                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+                if (ks.containsAlias(KEY_ALIAS)) {
+                    ks.deleteEntry(KEY_ALIAS)
+                }
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                keyGen.generateKey()
+            }.onFailure { e ->
+                Log.e(TAG, "Failed recreating Keystore key: ${e.javaClass.simpleName}: ${e.message}", e)
+            }.getOrNull()
         }
     }
 
@@ -83,7 +119,17 @@ internal object ApiKeyCrypto {
         if (!hasAndroidKeyStore()) return null
         return synchronized(lock) {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            val existing = try {
+                ks.getKey(KEY_ALIAS, null) as? SecretKey
+            } catch (e: Exception) {
+                if (e is java.security.UnrecoverableKeyException || e is java.security.KeyStoreException) {
+                    Log.w(TAG, "Corrupted/unrecoverable Keystore key — removing alias", e)
+                    runCatching { if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS) }
+                    null
+                } else {
+                    throw e
+                }
+            }
             if (existing != null) return@synchronized existing
             if (!createIfMissing) return@synchronized null
 

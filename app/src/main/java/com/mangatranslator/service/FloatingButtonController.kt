@@ -63,6 +63,7 @@ class FloatingButtonController(
         return when (pref) {
             "EN" -> SourceLanguage.ENGLISH
             "CN" -> SourceLanguage.CHINESE
+            "KR" -> SourceLanguage.KOREAN
             else -> SourceLanguage.JAPANESE
         }
     }
@@ -70,12 +71,14 @@ class FloatingButtonController(
     private fun labelForLanguage(lang: SourceLanguage): String = when (lang) {
         SourceLanguage.ENGLISH  -> "A"
         SourceLanguage.CHINESE  -> "中"
+        SourceLanguage.KOREAN   -> "한"
         SourceLanguage.JAPANESE -> "あ"
     }
 
     private fun colorForLanguage(lang: SourceLanguage): Int = when (lang) {
         SourceLanguage.ENGLISH  -> 0xFF00D4CC.toInt() // Cyan
         SourceLanguage.CHINESE  -> 0xFFFFA726.toInt() // Orange
+        SourceLanguage.KOREAN   -> 0xFF8B5CF6.toInt() // Violet
         SourceLanguage.JAPANESE -> 0xFFE85040.toInt() // Red
     }
 

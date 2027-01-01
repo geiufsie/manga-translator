@@ -36,7 +36,7 @@ BubbleOverlayRenderer + BubbleOverlapResolver (vẽ overlay + xử lý đè nhau
 | File | Chức năng chính |
 |---|---|
 | `App.kt` | Khởi tạo lớp `Application`, cấu hình vòng đời toàn app. |
-| `MainActivity.kt` | Màn hình chính xin quyền `MediaProjection`, `SYSTEM_ALERT_WINDOW`, quản lý bật/tắt `OverlayService`. |
+| `MainActivity.kt` | Entry point mở thẳng `BrowserActivity` theo mặc định; chỉ chạy luồng xin quyền `POST_NOTIFICATIONS` → `SYSTEM_ALERT_WINDOW` → `MediaProjection` → `OverlayService` khi được gọi với `EXTRA_START_OVERLAY = true` (từ trong trình duyệt hoặc `TranslatorTileService`). |
 
 ---
 
@@ -177,7 +177,34 @@ BubbleOverlayRenderer + BubbleOverlapResolver (vẽ overlay + xử lý đè nhau
 
 ---
 
-## 10. Kiểm thử
+## 10. `browser/` — Trình duyệt nhúng, Chống chặn & Reader Mode
+
+| File | Class / Hàm chính | Mô tả |
+|---|---|---|
+| `BrowserNetworkConfig.kt` | `DohProvider`, `ProxyConfig`, `BrowserNetworkConfig` | Hàm thuần JVM cấu hình, validate URL DoH HTTPS, Proxy HTTP/SOCKS5, quyết định bypass DoH khi bật VPN (`shouldInterceptWithDoh`) và chuẩn hóa URL thanh địa chỉ. |
+| `BrowserNetworkManager.kt` | `applySettings(...)`, `refreshVpnState(...)`, `interceptWebViewRequest(...)`, `flushCookies()`, `fetchBytes(...)`, `testConnectivity()` | Quản lý `OkHttp` + `DnsOverHttps` (có bootstrap IP), theo dõi VPN hệ thống (`TRANSPORT_VPN`) để tự nhường Chromium khi bật VPN, đồng bộ & flush `CookieManager`, và áp dụng Proxy lên `WebView` bằng `androidx.webkit.ProxyController` (log tag: `MTNetwork`). |
+| `BrowserStorage.kt` | `normalizeBookmarkUrl`, `canonicalUrlKey`, `ensureDefaultBookmarks`, `addOrUpdateBookmark`, `toggleBookmark`, `removeBookmark`, `recordHistory`, `removeHistoryEntry`, `isInlineAutoTranslate`, `isAutoPretranslate`, `getReaderMode` | Lưu/sửa/xóa trang đã lưu (bookmark), seed mặc định 1 lần, tối đa 30 lịch sử gần đây và tùy chọn Dịch trực tiếp / Reader trong `SharedPreferences`. |
+| `BrowserStartPageView.kt` | `BrowserStartPageView`, `showBookmarkEditorDialog(...)` | Trang mở đầu kiểu Chrome/Brave (ô tìm kiếm/URL, nút chuyển nhanh `Chế độ Overlay (Visual Novel)`, lưới tốc độ truy cập trang đã lưu có thêm/sửa/xóa, và lịch sử gần đây). |
+| `BrowserAdBlocker.kt` | `interceptRequest(...)`, `shouldBlockUrl(...)`, `isAdRedirectUrl(...)`, `COSMETIC_HIDE_CSS_JS` | Bộ chặn quảng cáo/tracker kiểu Brave/Cốc Cốc: khớp domain/subdomain O(labels), chặn redirect clickjack, ẩn CSS an toàn và đếm số lượng đã chặn (hoạt động cả khi bật/tắt VPN, log tag: `MTAdBlock`). |
+| `BrowserActivity.kt` | `BrowserActivity` | Trình duyệt 1 tab tối giản với Trang mở đầu mặc định, toolbar `[‹] [⌂] [Dịch] [URL] [⚙] [⋮]` (`Dịch` mặc định TẮT), banner lỗi mạng dạng thanh solid không đè chữ, chặn pop-up/redirect và Reader Mode trong `⋮` menu (log tag: `MTBrowser`). |
+| `InlineWebTranslator.kt` | `InlineWebProtocol`, `InlineWebTranslator` | Thay ảnh `<img>` trực tiếp trên DOM theo ưu tiên viewport bằng URL ảo cùng origin `/__mt_translated__/<sha256>.jpg` phục vụ từ `ReaderTranslationCache` (tương thích CSP `'self'`, không base64 bloat), khôi phục ảnh gốc & `<picture><source>` khi tắt (log tag: `MTBrowser`). |
+| `WebPageImageExtractor.kt` | `probePageCount(...)`, `extractChapter(...)`, `parseAndFilterCandidates(...)` | Script JS DOM tổng quát lọc `<img>` / lazy-load / `srcset` (fallback `<canvas>`), sắp thứ tự dọc & khử trùng lặp URL (log tag: `MTExtractor`). |
+| `ReaderTranslationCache.kt` | `buildKey(...)`, `getFile(...)`, `putBytes(...)`, `evictIfNeeded()`, `clear()` | Cache đĩa LRU `150 MB` bằng khóa `SHA-256` theo URL + cấu hình dịch/render (log tag: `MTCache`). |
+| `OffscreenBubbleRenderer.kt` | `render(srcBitmap, results, translations, fontConfig)` | Vẽ patch inpaint (hoặc nền phẳng có viền) và chữ auto-fit thẳng lên `Bitmap`, tái sử dụng `BubbleTextLayoutHelper` & `BubbleOverlapResolver` (log tag: `MTOffscreen`). |
+| `PageTranslationEngine.kt` | `PageTranslationEngine`, `SharedPageTranslationEngine` | Pipeline AI độc lập không cần `OverlayService`, dùng chung instance & `Semaphore(1)` giữa `BrowserActivity` (dịch trực tiếp) và `ReaderActivity` để không nạp trùng model ONNX (log tag: `MTEngine`). |
+| `ZoomableImageView.kt` | `ZoomableImageView` | `ImageView` hỗ trợ double-tap & pinch zoom (`1x–3.2x`), nhường sự kiện cuộn/lật cho `RecyclerView` / `ViewPager2` khi ở `1x`. |
+| `ReaderActivity.kt` | `ReaderActivity` | Reader Mode hỗ trợ `Webtoon` (`RecyclerView`) và `Manga`/`Comic` (`ViewPager2`), chạm đổi Gốc ↔ Dịch, Auto Pre-translate `+2` trang kế và hủy job cũ khi nhảy trang (log tag: `MTReader`). |
+| `BrowserSettingsSheet.kt` | `show(...)` | Bottom sheet cài đặt nội bộ dùng `QuickPanelUiKit` & chung `manga_translator_prefs` (nút chuyển Overlay mode tùy chọn, Ngôn ngữ, Engine, API key, Auto Pre-translate, Inpaint/Font, DoH/Proxy, xóa cache). |
+
+### Logcat debugging tags
+
+```powershell
+adb logcat -s MTBrowser MTAdBlock MTReader MTNetwork MTExtractor MTCache MTOffscreen MTEngine
+```
+
+---
+
+## 11. Kiểm thử
 
 Chạy toàn bộ unit test và build debug APK:
 

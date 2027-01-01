@@ -83,7 +83,6 @@ open class LocalGemmaTranslateClient(
     var innerThoughtPronouns: String = ""
     var bubbleDistinctionEnabled: Boolean = true
     var vnHistory: List<Pair<String, String>> = emptyList()
-    var mangaHistory: Pair<List<String>, List<String>>? = null
 
     internal var streamCallbackDispatcher: CoroutineDispatcher = Dispatchers.Main
 
@@ -155,11 +154,15 @@ open class LocalGemmaTranslateClient(
         }
     }
 
-    open suspend fun translateBatch(texts: List<String>): List<String> =
-        translateBatchStreaming(texts) { _, _ -> }
+    open suspend fun translateBatch(
+        texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): List<String> =
+        translateBatchStreaming(texts, mangaHistory = mangaHistory) { _, _ -> }
 
     open suspend fun translateBatchStreaming(
         texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null,
         onPartialResult: suspend (index: Int, translation: String) -> Unit
     ): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
@@ -167,7 +170,7 @@ open class LocalGemmaTranslateClient(
             ?: throw IllegalStateException("Chưa tìm thấy file .litertlm tại ${recommendedModelDir()}")
 
         val sysPrompt = buildCompactSystemPrompt()
-        val userPrompt = buildCompactUserPrompt(texts)
+        val userPrompt = buildCompactUserPrompt(texts, mangaHistory)
         val maxOutputTokens = (texts.size * 48).coerceIn(384, 1024)
 
         val rawOutput = inferenceMutex.withLock {
@@ -203,7 +206,7 @@ open class LocalGemmaTranslateClient(
             pageConv.use { conv ->
                 val sb = StringBuilder()
                 val latch = CountDownLatch(1)
-                var streamError: Throwable? = null
+                val streamErrorRef = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
                 var emittedUpTo = 0
                 val expectedCount = texts.size
                 val tInfer0 = System.currentTimeMillis()
@@ -214,9 +217,11 @@ open class LocalGemmaTranslateClient(
                         val delta = extractDeltaText(message)
                         if (delta.isEmpty()) return
                         firstTokenMs.compareAndSet(-1L, System.currentTimeMillis())
-                        sb.append(delta)
-
-                        val cur = sb.toString()
+                        val cur: String
+                        synchronized(sb) {
+                            sb.append(delta)
+                            cur = sb.toString()
+                        }
                         while (emittedUpTo < expectedCount - 1) {
                             val nextTag = "[${emittedUpTo + 2}]"
                             if (!cur.contains(nextTag)) break
@@ -248,7 +253,7 @@ open class LocalGemmaTranslateClient(
                     }
 
                     override fun onError(throwable: Throwable) {
-                        streamError = throwable
+                        streamErrorRef.set(throwable)
                         latch.countDown()
                     }
                 }
@@ -299,8 +304,11 @@ open class LocalGemmaTranslateClient(
                     }
                 }
 
-                if (streamError != null) throw streamError!!
+                streamErrorRef.get()?.let { throw it }
                 if (latch.count > 0) {
+                    runCatching {
+                        conv.javaClass.getMethod("cancelProcess").invoke(conv)
+                    }
                     throw IllegalStateException("Local Gemma 4 timeout after ${INFERENCE_TIMEOUT_SEC}s")
                 }
 
@@ -326,7 +334,8 @@ open class LocalGemmaTranslateClient(
                     )
                 )
 
-                Pair(sb.toString().trim(), alreadyDispatched)
+                val finalRaw = synchronized(sb) { sb.toString().trim() }
+                Pair(finalRaw, alreadyDispatched)
             }
         }
 
@@ -365,11 +374,41 @@ open class LocalGemmaTranslateClient(
             specOff
         )
         val tInit0 = System.currentTimeMillis()
-        val created = Engine(cfg)
-        created.initialize()
+        val created = try {
+            val gpuEngine = Engine(cfg)
+            try {
+                gpuEngine.initialize()
+                Log.i(TAG, "Loaded GPU model: ${modelFile.name} in ${System.currentTimeMillis() - tInit0}ms")
+                gpuEngine
+            } catch (gpuErr: Throwable) {
+                runCatching { gpuEngine.close() }
+                throw gpuErr
+            }
+        } catch (gpuErr: Throwable) {
+            Log.w(TAG, "GPU init failed for ${modelFile.name}, falling back to CPU: ${gpuErr.javaClass.simpleName}: ${gpuErr.message}")
+            val cpuCfg = EngineConfig(
+                modelFile.absolutePath,
+                Backend.CPU(),
+                null,
+                null,
+                MAX_CONTEXT_TOKENS,
+                null,
+                cacheDir.absolutePath,
+                null,
+                specOff
+            )
+            val cpuEngine = Engine(cpuCfg)
+            try {
+                cpuEngine.initialize()
+                Log.i(TAG, "Loaded CPU fallback model: ${modelFile.name} in ${System.currentTimeMillis() - tInit0}ms")
+                cpuEngine
+            } catch (cpuErr: Throwable) {
+                runCatching { cpuEngine.close() }
+                throw cpuErr
+            }
+        }
         engine = created
         loadedModelPath = modelFile.absolutePath
-        Log.i(TAG, "Loaded GPU model: ${modelFile.name} in ${System.currentTimeMillis() - tInit0}ms")
         return created
     }
 
@@ -494,7 +533,10 @@ open class LocalGemmaTranslateClient(
         return sb.toString()
     }
 
-    internal fun buildCompactUserPrompt(texts: List<String>): String {
+    internal fun buildCompactUserPrompt(
+        texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): String {
         val sb = StringBuilder()
 
         // Keep history concise on 2B to avoid hurting TTFT/prefill budget
@@ -507,7 +549,7 @@ open class LocalGemmaTranslateClient(
                 sb.append("- $o => $t\n")
             }
         } else if (texts.size > 1 && mangaHistory != null) {
-            val (prevOrig, prevTrans) = mangaHistory!!
+            val (prevOrig, prevTrans) = mangaHistory
             if (prevOrig.isNotEmpty() && prevTrans.isNotEmpty()) {
                 sb.append(if (isNonVn) "Prev page:\n" else "Trang trước:\n")
                 prevOrig.indices.take(3).forEach { i ->

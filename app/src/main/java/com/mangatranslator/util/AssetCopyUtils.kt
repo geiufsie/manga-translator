@@ -3,6 +3,7 @@ package com.mangatranslator.util
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.io.IOException
 
 internal fun copyAssetToFile(
     context: Context,
@@ -24,9 +25,33 @@ internal fun copyAssetToFile(
         return dest
     }
     if (logTag != null) Log.i(logTag, "Copying $assetName → ${dest.absolutePath}")
-    context.assets.open(assetName).use { src ->
-        dest.outputStream().use { dst -> src.copyTo(dst, bufferSize = bufferSize) }
+    val tmp = File(dest.parentFile, "${dest.name}.tmp")
+    try {
+        context.assets.open(assetName).use { src ->
+            tmp.outputStream().use { dst ->
+                src.copyTo(dst, bufferSize = bufferSize)
+                dst.fd.sync()
+            }
+        }
+        moveTempFileAtomically(tmp, dest)
+    } catch (e: Throwable) {
+        runCatching { tmp.delete() }
+        throw e
     }
     if (logTag != null) Log.i(logTag, "$assetName ready (${dest.length()} B)")
     return dest
+}
+
+internal fun moveTempFileAtomically(tmp: File, dest: File) {
+    if (!tmp.exists()) {
+        throw IOException("Temp file does not exist: ${tmp.absolutePath}")
+    }
+    var moved = tmp.renameTo(dest)
+    if (!moved && dest.exists()) {
+        dest.delete()
+        moved = tmp.renameTo(dest)
+    }
+    if (!moved) {
+        throw IOException("Failed to atomically move ${tmp.absolutePath} -> ${dest.absolutePath}")
+    }
 }

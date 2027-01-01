@@ -155,6 +155,11 @@ class OverlayService : Service() {
 
     companion object {
 
+        @Volatile var isRunning: Boolean = false
+            internal set
+
+        private val nativeTeardownLock = Any()
+
         private const val CHANNEL_ID      = "manga_translator_channel"
 
         private const val NOTIFICATION_ID = 1
@@ -447,8 +452,9 @@ class OverlayService : Service() {
 
     internal fun statusBarHeightPx(): Int {
         if (::windowManager.isInitialized) {
-            return windowManager.currentWindowMetrics.windowInsets
-                .getInsets(android.view.WindowInsets.Type.statusBars()).top
+            val top = windowManager.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+            if (top > 0) return top
         }
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (resId > 0) resources.getDimensionPixelSize(resId) else 0
@@ -666,6 +672,9 @@ class OverlayService : Service() {
 
     internal var mediaProjection: MediaProjection? = null
 
+    private var serviceStarted = false
+    private var receiverRegistered = false
+
     // Cancel pipeline khi screen off — VirtualDisplay dừng gửi frame
     private val screenOffReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
@@ -850,54 +859,26 @@ class OverlayService : Service() {
 
     internal val overlayTopInset: Int
         get() {
+            if (::windowManager.isInitialized) {
+                val inset = windowManager.currentWindowMetrics.windowInsets
+                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+                if (inset > 0) return inset
+            }
             val id = resources.getIdentifier("status_bar_height", "dimen", "android")
             return if (id > 0) resources.getDimensionPixelSize(id) else 80  // 80px fallback
         }
 
-    // Height of the system navigation bar (back/home/recents buttons).
-
-    // TYPE_APPLICATION_OVERLAY windows frequently get 0 from WindowInsets API on OEM ROMs,
-
-    // so we use getRealSize() - getSize() as the primary method (deprecated but universally
-
-    // reliable): getRealSize = full physical pixels, getSize = area excluding system bars.
+    // Height of the system navigation bar (back/home/recents buttons) using WindowMetrics/WindowInsets (minSdk 31).
 
     internal val overlayBottomInset: Int
-
         get() {
-
-            // Method 1: WindowInsets (may be 0 for overlay windows — try anyway)
-
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-
+            if (::windowManager.isInitialized) {
                 val inset = windowManager.currentWindowMetrics.windowInsets
-
-                    .getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
-
+                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()).bottom
                 if (inset > 0) return inset
-
             }
-
-            // Method 2: real display size minus app-usable size (deprecated but reliable)
-
-            @Suppress("DEPRECATION")
-
-            val realPt = android.graphics.Point().also { windowManager.defaultDisplay.getRealSize(it) }
-
-            @Suppress("DEPRECATION")
-
-            val appPt  = android.graphics.Point().also { windowManager.defaultDisplay.getSize(it) }
-
-            val diff = realPt.y - appPt.y
-
-            if (diff > 0) return diff
-
-            // Method 3: named dimension resource (last resort)
-
             val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
-
             return if (id > 0) resources.getDimensionPixelSize(id) else 0
-
         }
 
     // Coroutine scope tied to service lifecycle
@@ -936,20 +917,34 @@ class OverlayService : Service() {
 
         when (intent?.action) {
 
-            ACTION_SETTINGS  -> { tapHandler.post { if (!isInitializing) showQuickPanel() }; return START_NOT_STICKY }
+            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
 
-            ACTION_STOP      -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_SETTINGS -> {
+                if (!::windowManager.isInitialized) { stopSelf(); return START_NOT_STICKY }
+                tapHandler.post { if (!isInitializing) showQuickPanel() }
+                return START_NOT_STICKY
+            }
 
-            ACTION_SCAN_ZONE -> { tapHandler.post { showDetectZoneSetup() }; return START_NOT_STICKY }
+            ACTION_SCAN_ZONE -> {
+                if (!::windowManager.isInitialized) { stopSelf(); return START_NOT_STICKY }
+                tapHandler.post { showDetectZoneSetup() }
+                return START_NOT_STICKY
+            }
 
-            ACTION_QUICK     -> { tapHandler.post { if (!isInitializing) showQuickPanel() }; return START_NOT_STICKY }
+            ACTION_QUICK -> {
+                if (!::windowManager.isInitialized) { stopSelf(); return START_NOT_STICKY }
+                tapHandler.post { if (!isInitializing) showQuickPanel() }
+                return START_NOT_STICKY
+            }
 
             ACTION_TOGGLE_BUBBLE -> {
+                if (!::windowManager.isInitialized) { stopSelf(); return START_NOT_STICKY }
                 overlayNotifManager.bubbleEnabled = !overlayNotifManager.bubbleEnabled
                 overlayNotifManager.refreshNotification()
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PANEL -> {
+                if (!::windowManager.isInitialized) { stopSelf(); return START_NOT_STICKY }
                 overlayNotifManager.panelEnabled = !overlayNotifManager.panelEnabled
                 overlayNotifManager.refreshNotification()
                 return START_NOT_STICKY
@@ -957,6 +952,16 @@ class OverlayService : Service() {
 
             ACTION_IMPORT_FONT -> {
                 val paths = intent.getStringArrayListExtra(EXTRA_FONT_PATHS) ?: return START_NOT_STICKY
+                if (!::windowManager.isInitialized) {
+                    paths.forEach { p ->
+                        runCatching {
+                            val f = java.io.File(p)
+                            if (f.exists() && f.parentFile == cacheDir) f.delete()
+                        }
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val names = intent.getStringArrayListExtra(EXTRA_FONT_NAMES) ?: return START_NOT_STICKY
                 val targetName = intent.getStringExtra(EXTRA_FONT_TARGET_TYPE) ?: ""
                 serviceScope.launch(Dispatchers.IO) {
@@ -1017,6 +1022,14 @@ class OverlayService : Service() {
 
             ACTION_LOAD_FAN_FILE -> {
                 val uriStr  = intent.getStringExtra(EXTRA_FILE_URI) ?: return START_NOT_STICKY
+                if (!::windowManager.isInitialized) {
+                    runCatching {
+                        val f = java.io.File(uriStr)
+                        if (f.exists() && f.parentFile == cacheDir) f.delete()
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val series  = intent.getStringExtra(EXTRA_FAN_SERIES)  ?: ""
                 val chapter = intent.getStringExtra(EXTRA_FAN_CHAPTER) ?: ""
                 if (!isFanManagerInitialized) {
@@ -1068,81 +1081,93 @@ class OverlayService : Service() {
 
         }
 
-        // 1. Start foreground FIRST (Android requirement)
-
-        createNotificationChannel()
-
-        val notification = buildNotification()
-
-        // Android 14+ requires foreground service type when targeting API 34+
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-
-            startForeground(
-
-                NOTIFICATION_ID, notification,
-
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-
-            )
-
-        } else {
-
-            startForeground(NOTIFICATION_ID, notification)
-
+        // Duplicate-init guard: do not stack duplicate overlays, receivers, or native pipelines.
+        val app = application as App
+        if (serviceStarted || isInitializing) {
+            app.projectionData = null
+            Log.w("MangaTranslator", "onStartCommand: already running/initializing, ignoring duplicate start")
+            if (::windowManager.isInitialized && floatingButton == null) {
+                showFloatingButton()
+            }
+            overlayNotifManager.refreshNotification()
+            return START_NOT_STICKY
         }
 
-        TranslatorTileService.requestUpdate(this)
+        // 1. Validate MediaProjection token BEFORE startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        //    (required on Android 14+ to prevent SecurityException when permission token is missing).
+        val resultCode = app.projectionResultCode
+        val data = app.projectionData
+        app.projectionData = null  // clear immediately after use
 
-        // 2. Initialize display metrics
+        if (data == null) {
+            showErrorCode(ErrorCode.PROJECTION_STOPPED.code)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
+        // 2. Start foreground service safely
+        createNotificationChannel()
+        val notification = buildNotification()
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            Log.e("MangaTranslator", "startForeground failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            showErrorCode(ErrorCode.PROJECTION_STOPPED.code)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // 3. Create MediaProjection safely (null-checked, no !!)
+        val projectionManager =
+            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val proj = try {
+            projectionManager.getMediaProjection(resultCode, data)
+        } catch (e: Exception) {
+            Log.e("MangaTranslator", "getMediaProjection failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            null
+        }
+        if (proj == null) {
+            showErrorCode(ErrorCode.PROJECTION_STOPPED.code)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        mediaProjection = proj
+
+        // 4. Initialize display metrics & mark running
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
         displayMetrics = resources.displayMetrics
         val (initW, initH) = currentScreenBounds()
         lastScreenWidth = initW
         lastScreenHeight = initH
+        serviceStarted = true
+        isRunning = true
 
-        // 3. Create MediaProjection — read from Application to bypass Parcel issues
+        TranslatorTileService.requestUpdate(this)
 
-        val app = application as App
-
-        val resultCode = app.projectionResultCode
-
-        val data = app.projectionData
-
-        app.projectionData = null  // clear immediately after use
-
-        if (data == null) {
-
-            showErrorCode(ErrorCode.PROJECTION_STOPPED.code)
-
-            stopSelf()
-
-            return START_NOT_STICKY
-
-        }
-
-        val projectionManager =
-
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-
-        mediaProjection = projectionManager.getMediaProjection(resultCode, data)
-
-        // 4. Show floating button immediately, then load models in background
-
+        // 5. Show floating button immediately, then load models in background
         showFloatingButton()
 
-        // Register screen off receiver — cancel pipeline khi tắt màn hình
-        val screenOffFilter = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(screenOffReceiver, screenOffFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(screenOffReceiver, screenOffFilter)
+        // Register screen off receiver once — cancel pipeline khi tắt màn hình
+        if (!receiverRegistered) {
+            val screenOffFilter = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, screenOffFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, screenOffFilter)
+            }
+            receiverRegistered = true
         }
 
-        // 5. Initialize pipeline off main thread to avoid ANR (38MB ONNX load)
-
+        // 6. Initialize pipeline off main thread to avoid ANR (38MB ONNX load)
         isInitializing = true
 
         serviceScope.launch(Dispatchers.Default) {
@@ -1222,7 +1247,41 @@ class OverlayService : Service() {
 
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (App.shouldTrimMemory(level)) {
+            clearCachedMasks()
+            cachedLayouts = null
+            cachedFrameHash = 0L
+            fontLayoutCache.evictAll()
+            releaseInactiveOcrIfTrulyIdle()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        clearCachedMasks()
+        cachedLayouts = null
+        cachedFrameHash = 0L
+        fontLayoutCache.evictAll()
+        releaseInactiveOcrIfTrulyIdle()
+    }
+
+    private fun releaseInactiveOcrIfTrulyIdle() {
+        if (!isRunning || isProcessing || isInitializing || activeJob?.isActive == true || !::ocrRouter.isInitialized) return
+        serviceScope.launch(Dispatchers.Default) {
+            synchronized(nativeTeardownLock) {
+                if (isRunning && !isProcessing && !isInitializing && activeJob?.isActive != true) {
+                    runCatching { ocrRouter.releaseInactiveSessions() }
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+
+        isRunning = false
+        serviceStarted = false
 
         TranslatorTileService.requestUpdate(this)
 
@@ -1232,43 +1291,63 @@ class OverlayService : Service() {
 
         cachedFrameHash = 0L
 
-        cleanup()
-
         tapHandler.removeCallbacksAndMessages(null)
 
-        dismissFloatingMenu()
+        if (::windowManager.isInitialized) {
+            cleanup()
+            dismissFloatingMenu()
+            hideProcessingIndicator()
+            hideFanChapterNavBar()
+            vnModeController.forceDestroy()
+            removeSelectionTouchOverlay()
+            detectZoneController.detectZoneBorder?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+            floatingButton?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        }
 
-        hideProcessingIndicator()
+        if (receiverRegistered) {
+            try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
+            receiverRegistered = false
+        }
 
-        hideFanChapterNavBar()
-
-        vnModeController.forceDestroy()
-
-        removeSelectionTouchOverlay()
-
-        detectZoneController.detectZoneBorder?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
-
-        floatingButton?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
-
-        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
-
-        if (::screenCaptureService.isInitialized) screenCaptureService.stop()
-
-        if (::mangaVisionDetector.isInitialized) mangaVisionDetector.close()
-
-        if (::bubbleInpaintPipeline.isInitialized) bubbleInpaintPipeline.close()
-
-        if (::hayaiOcrEngine.isInitialized) hayaiOcrEngine.close()
-
-        if (::paddleOcrEngine.isInitialized) paddleOcrEngine.close()
-
-        if (::charspotOcrEngine.isInitialized) charspotOcrEngine.close()
-
-        if (::localGemmaClient.isInitialized) localGemmaClient.close()
-
-        mediaProjection?.stop()
-
+        // Cancel active work & wait briefly on a dedicated teardown thread before closing native ONNX/LiteRT sessions
+        val jobToCancel = activeJob
+        activeJob = null
+        jobToCancel?.cancel()
+        val scopeJob = serviceScope.coroutineContext[Job]
         serviceScope.cancel()
+
+        val scs = if (::screenCaptureService.isInitialized) screenCaptureService else null
+        val det = if (::mangaVisionDetector.isInitialized) mangaVisionDetector else null
+        val inp = if (::bubbleInpaintPipeline.isInitialized) bubbleInpaintPipeline else null
+        val hayai = if (::hayaiOcrEngine.isInitialized) hayaiOcrEngine else null
+        val paddle = if (::paddleOcrEngine.isInitialized) paddleOcrEngine else null
+        val charspot = if (::charspotOcrEngine.isInitialized) charspotOcrEngine else null
+        val gemma = if (::localGemmaClient.isInitialized) localGemmaClient else null
+        val proj = mediaProjection
+        mediaProjection = null
+
+        if (scs != null || det != null || inp != null || hayai != null || paddle != null || charspot != null || gemma != null || proj != null) {
+            Thread({
+                synchronized(nativeTeardownLock) {
+                    runCatching {
+                        runBlocking {
+                            withTimeoutOrNull(2500L) {
+                                jobToCancel?.join()
+                                scopeJob?.join()
+                            }
+                        }
+                    }
+                    runCatching { scs?.stop() }
+                    runCatching { det?.close() }
+                    runCatching { inp?.close() }
+                    runCatching { hayai?.close() }
+                    runCatching { paddle?.close() }
+                    runCatching { charspot?.close() }
+                    runCatching { gemma?.close() }
+                    runCatching { proj?.stop() }
+                }
+            }, "OverlayTeardown").apply { isDaemon = true }.start()
+        }
 
         super.onDestroy()
 
@@ -1470,9 +1549,16 @@ class OverlayService : Service() {
 
         internal fun updateButtonColor() = floatingButtonController.updateButtonColor()
         internal fun showErrorCode(code: String) {
-            tapHandler.post {
-                floatingButtonController.showErrorCode(code)
-                Toast.makeText(this, code, Toast.LENGTH_SHORT).show()
+            val showBlock = {
+                if (::windowManager.isInitialized) {
+                    floatingButtonController.showErrorCode(code)
+                }
+                Toast.makeText(applicationContext, code, Toast.LENGTH_SHORT).show()
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                showBlock()
+            } else {
+                tapHandler.post(showBlock)
             }
         }
 

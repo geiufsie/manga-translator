@@ -84,7 +84,9 @@ open class CloudflareTranslateClient(
 
     override fun resolveChatEndpoint(rawKey: String): String {
         customEndpoint?.takeIf { it.isNotBlank() }?.let { return it }
-        prefs.getString(PREF_ENDPOINT, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        prefs.getString(PREF_ENDPOINT, null)?.takeIf { it.isNotBlank() }?.let {
+            return requireHttpsPrefEndpoint(it)
+        }
         val (acct, _) = parseAccountAndToken(rawKey, accountId)
         if (acct.isBlank()) {
             throw TranslationException(

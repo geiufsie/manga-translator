@@ -223,6 +223,19 @@ internal object PaddleOcrUtils {
                     if (hasHanzi) trimmed else null
                 }.joinToString("\n").trim()
             }
+            SourceLanguage.KOREAN -> {
+                text.lines().mapNotNull { rawLine ->
+                    val trimmed = rawLine.trim()
+                    if (trimmed.isEmpty()) return@mapNotNull null
+                    val hasHangul = trimmed.any { c ->
+                        c.code in 0xAC00..0xD7A3 || // Hangul Syllables
+                        c.code in 0x3130..0x318F || // Hangul Compatibility Jamo
+                        c.code in 0x1100..0x11FF    // Hangul Jamo
+                    }
+                    val hasLatinWord = trimmed.count { it in 'a'..'z' || it in 'A'..'Z' } >= 2
+                    if (hasHangul || hasLatinWord) trimmed else null
+                }.joinToString("\n").trim()
+            }
             SourceLanguage.JAPANESE -> text.trim()
         }
     }
@@ -277,6 +290,9 @@ class PaddleOcrEngine(context: Context) {
         private const val REC_MODEL_ASSET = "en-cn-ocr/ppocrv5_mobile_rec.onnx"
         private const val DICT_ASSET      = "en-cn-ocr/ppocrv5_dict.txt"
 
+        private const val KO_REC_MODEL_ASSET = "ko-ocr/korean_ppocr_rec.onnx"
+        private const val KO_DICT_ASSET      = "ko-ocr/korean_dict.txt"
+
         private const val POOL_SIZE = 2
         private const val INTRA_OP_THREADS = 2
 
@@ -311,8 +327,21 @@ class PaddleOcrEngine(context: Context) {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
 
+    private val appContext: Context = context.applicationContext
     private val detFile: File = ensureModelFile(context, DET_MODEL_ASSET)
     private val recFile: File = ensureModelFile(context, REC_MODEL_ASSET)
+
+    // Lazy-initialized Korean assets (only copied & opened when SourceLanguage.KOREAN is used)
+    private val koRecFile: File by lazy { ensureModelFile(appContext, KO_REC_MODEL_ASSET) }
+    private val koreanVocab: List<String> by lazy {
+        buildList {
+            add("")
+            appContext.assets.open(KO_DICT_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+                reader.forEachLine { line -> add(line) }
+            }
+            add(" ")
+        }
+    }
 
     // PaddleOCR CTCLabelDecode: index 0 = blank, 1..N = character_dict, N+1 = space
     private val vocab: List<String> = buildList {
@@ -326,6 +355,7 @@ class PaddleOcrEngine(context: Context) {
     private val sessionLock = Any()
     @Volatile private var detSessions: Array<OrtSession>? = null
     @Volatile private var recSessions: Array<OrtSession>? = null
+    @Volatile private var koRecSessions: Array<OrtSession>? = null
 
     private val poolLocks = Array(POOL_SIZE) { Mutex() }
     private val semaphore = Semaphore(POOL_SIZE)
@@ -355,13 +385,36 @@ class PaddleOcrEngine(context: Context) {
         }
     }
 
+    private fun ensureKoreanSessions() {
+        ensureDetSessions()
+        if (koRecSessions != null) return
+        synchronized(sessionLock) {
+            if (koRecSessions == null) {
+                Log.i(TAG, "Opening PP-OCRv5 Korean rec sessions (CPU EP, POOL_SIZE=$POOL_SIZE, vocab=${koreanVocab.size})")
+                koRecSessions = Array(POOL_SIZE) {
+                    createSessionOptions().use { opts -> env.createSession(koRecFile.absolutePath, opts) }
+                }
+            }
+        }
+    }
+
+    /** Release Korean ONNX rec sessions when switching back to JP/EN/CN. */
+    fun releaseKoreanSessions() {
+        synchronized(sessionLock) {
+            koRecSessions?.forEach { runCatching { it.close() } }
+            koRecSessions = null
+        }
+    }
+
     /** Release ONNX sessions to free ~40 MB RAM when switching to Japanese mode. */
     fun releaseSessions() {
         synchronized(sessionLock) {
             detSessions?.forEach { runCatching { it.close() } }
             recSessions?.forEach { runCatching { it.close() } }
+            koRecSessions?.forEach { runCatching { it.close() } }
             detSessions = null
             recSessions = null
+            koRecSessions = null
             Log.i(TAG, "PP-OCRv5 sessions released")
         }
     }
@@ -374,11 +427,11 @@ class PaddleOcrEngine(context: Context) {
      * Recognize text inside a cropped bubble or region bitmap.
      * Detects individual lines via DBNet, sorts in reading order, and runs CTC recognition per line.
      */
-    suspend fun recognize(bitmap: Bitmap, isChinese: Boolean = false): String {
+    suspend fun recognize(bitmap: Bitmap, isChinese: Boolean = false, isKorean: Boolean = false): String {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return ""
         return try {
             semaphore.withPermit {
-                ensureSessions()
+                if (isKorean) ensureKoreanSessions() else ensureSessions()
                 val slot = acquireSlot()
                 try {
                     val boxes = detectLinesInSlot(bitmap, slot, allowUpscale = true)
@@ -387,11 +440,12 @@ class PaddleOcrEngine(context: Context) {
                         val isSingleLineCrop = bitmap.width >= 16 && bitmap.height >= 12 &&
                             (maxOf(bitmap.width, bitmap.height) <= 640 || (bitmap.height <= 96 && bitmap.width <= REC_MAX_WIDTH))
                         if (isSingleLineCrop) {
-                            return@withPermit recognizeLineInSlot(bitmap, slot)
+                            return@withPermit recognizeLineInSlot(bitmap, slot, isKorean = isKorean)
                         }
                         return@withPermit ""
                     }
-                    val sorted = PaddleOcrUtils.sortLineBoxes(boxes, isChinese = isChinese)
+                    // Korean webtoons always read horizontally top-to-bottom, left-to-right
+                    val sorted = PaddleOcrUtils.sortLineBoxes(boxes, isChinese = isChinese && !isKorean)
                     val lines = ArrayList<String>(sorted.size)
                     for (box in sorted) {
                         val l = (box.left - 2).coerceIn(0, bitmap.width - 1)
@@ -400,7 +454,7 @@ class PaddleOcrEngine(context: Context) {
                         val b = (box.bottom + 2).coerceIn(t + 1, bitmap.height)
                         val crop = Bitmap.createBitmap(bitmap, l, t, r - l, b - t)
                         try {
-                            val txt = recognizeLineInSlot(crop, slot)
+                            val txt = recognizeLineInSlot(crop, slot, isKorean = isKorean)
                             if (txt.isNotBlank()) lines.add(txt)
                         } finally {
                             if (!crop.isRecycled) crop.recycle()
@@ -451,12 +505,13 @@ class PaddleOcrEngine(context: Context) {
      */
     suspend fun detectFullPage(
         bitmap: Bitmap,
-        minArea: Int = 300
+        minArea: Int = 300,
+        isKorean: Boolean = false
     ): List<Pair<Rect, String>> {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
         return try {
             semaphore.withPermit {
-                ensureSessions()
+                if (isKorean) ensureKoreanSessions() else ensureSessions()
                 val slot = acquireSlot()
                 try {
                     val boxes = detectLinesInSlot(bitmap, slot, allowUpscale = false)
@@ -469,7 +524,7 @@ class PaddleOcrEngine(context: Context) {
                         val b = (box.bottom + 2).coerceIn(t + 1, bitmap.height)
                         val crop = Bitmap.createBitmap(bitmap, l, t, r - l, b - t)
                         val txt = try {
-                            recognizeLineInSlot(crop, slot)
+                            recognizeLineInSlot(crop, slot, isKorean = isKorean)
                         } finally {
                             if (!crop.isRecycled) crop.recycle()
                         }
@@ -570,12 +625,12 @@ class PaddleOcrEngine(context: Context) {
         }
     }
 
-    private fun recognizeLineInSlot(lineBitmap: Bitmap, slot: Int): String {
+    private fun recognizeLineInSlot(lineBitmap: Bitmap, slot: Int, isKorean: Boolean = false): String {
         if (lineBitmap.isRecycled || lineBitmap.width <= 0 || lineBitmap.height <= 0) return ""
 
-        // Rotate vertical CJK columns 90 degrees CCW (matches PaddleOCR np.rot90)
+        // Rotate vertical CJK columns 90 degrees CCW (matches PaddleOCR np.rot90); skip for Korean horizontal webtoons
         var rotated: Bitmap? = null
-        val target = if (lineBitmap.height > lineBitmap.width * 1.5f) {
+        val target = if (!isKorean && lineBitmap.height > lineBitmap.width * 1.5f) {
             val m = Matrix().apply { postRotate(-90f) }
             rotated = Bitmap.createBitmap(lineBitmap, 0, 0, lineBitmap.width, lineBitmap.height, m, true)
             rotated
@@ -617,7 +672,8 @@ class PaddleOcrEngine(context: Context) {
             inputData[2 * chSize + i] = r * INV_127_5 - 1f
         }
 
-        val sess = recSessions?.get(slot) ?: return ""
+        val sess = (if (isKorean) koRecSessions else recSessions)?.get(slot) ?: return ""
+        val activeVocab = if (isKorean) koreanVocab else vocab
         val tensor = OnnxTensor.createTensor(
             env,
             FloatBuffer.wrap(inputData),
@@ -631,7 +687,7 @@ class PaddleOcrEngine(context: Context) {
                 val vocabSize = shape[2].toInt()
                 val logits = FloatArray(timeSteps * vocabSize)
                 outTensor.floatBuffer.get(logits)
-                PaddleOcrUtils.ctcGreedyDecode(logits, timeSteps, vocabSize, vocab)
+                PaddleOcrUtils.ctcGreedyDecode(logits, timeSteps, vocabSize, activeVocab)
             }
         } finally {
             tensor.close()

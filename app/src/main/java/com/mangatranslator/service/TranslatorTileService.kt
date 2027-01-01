@@ -1,6 +1,6 @@
 package com.mangatranslator.service
 
-import android.app.ActivityManager
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -15,27 +15,43 @@ class TranslatorTileService : TileService() {
         updateTile()
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
-        if (isServiceRunning()) {
-            stopService(Intent(this, OverlayService::class.java))
-            updateTile(active = false)
-        } else {
-            // Cần MediaProjection → bắt buộc phải qua MainActivity
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+ requires PendingIntent
-                val pi = android.app.PendingIntent.getActivity(
-                    this, 0, intent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                )
-                startActivityAndCollapse(pi)
+        val launchAction = {
+            if (isServiceRunning()) {
+                android.util.Log.i("MTLauncher", "QS Tile stopping OverlayService")
+                stopService(Intent(this, OverlayService::class.java))
+                updateTile(active = false)
             } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(intent)
+                android.util.Log.i("MTLauncher", "QS Tile launching Overlay mode")
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_START_OVERLAY
+                    putExtra(MainActivity.EXTRA_START_OVERLAY, true)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val pi = android.app.PendingIntent.getActivity(
+                        this,
+                        101,
+                        intent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(intent)
+                }
             }
+        }
+        if (isLocked) {
+            unlockAndRun(launchAction)
+        } else {
+            launchAction()
         }
     }
 
@@ -51,20 +67,17 @@ class TranslatorTileService : TileService() {
         tile.updateTile()
     }
 
-    @Suppress("DEPRECATION")
-    private fun isServiceRunning(): Boolean {
-        val am = getSystemService(ActivityManager::class.java)
-        return am.getRunningServices(Int.MAX_VALUE)
-            .any { it.service.className == OverlayService::class.java.name }
-    }
+    private fun isServiceRunning(): Boolean = OverlayService.isRunning
 
     companion object {
         /** Gọi từ OverlayService để tile cập nhật trạng thái ngay khi service bật/tắt. */
         fun requestUpdate(context: android.content.Context) {
-            requestListeningState(
-                context,
-                android.content.ComponentName(context, TranslatorTileService::class.java)
-            )
+            runCatching {
+                requestListeningState(
+                    context,
+                    android.content.ComponentName(context, TranslatorTileService::class.java)
+                )
+            }
         }
     }
 }

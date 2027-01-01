@@ -131,7 +131,7 @@ class ErrorCodeAndStatsTest {
             put("failures", 7)
             put("errors", org.json.JSONArray(listOf("E429")))
         }
-        mockPrefs.edit().putString("api_stats_$key", yesterdayJson.toString()).apply()
+        mockPrefs.edit().putString(ApiKeyUsageTracker.getStorageKey(key), yesterdayJson.toString()).apply()
 
         // Reading stats for a new day should reset successes & failures to 0
         val statsToday = ApiKeyUsageTracker.getStats(mockPrefs, key)
@@ -283,11 +283,15 @@ class ErrorCodeAndStatsTest {
         private val impl: suspend (List<String>) -> List<String> = { it }
     ) : GeminiTranslateClient(emptyList(), prefs) {
         override fun hasKey(): Boolean = hasKeyVal
-        override suspend fun translateBatch(texts: List<String>): List<String> = impl(texts)
+        override suspend fun translateBatch(
+            texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?
+        ): List<String> = impl(texts)
         override suspend fun translateBatchStreaming(
             texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?,
             onPartialResult: suspend (index: Int, translation: String) -> Unit
-        ): List<String> = streamImpl?.invoke(texts, onPartialResult) ?: super.translateBatchStreaming(texts, onPartialResult)
+        ): List<String> = streamImpl?.invoke(texts, onPartialResult) ?: super.translateBatchStreaming(texts, mangaHistory, onPartialResult)
     }
 
     private class FakeGroqClient(
@@ -296,7 +300,10 @@ class ErrorCodeAndStatsTest {
         private val impl: suspend (List<String>) -> List<String> = { it }
     ) : GroqTranslateClient(emptyList(), prefs) {
         override fun hasKey(): Boolean = hasKeyVal
-        override suspend fun translateBatch(texts: List<String>): List<String> = impl(texts)
+        override suspend fun translateBatch(
+            texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?
+        ): List<String> = impl(texts)
     }
 
     private class FakeCloudflareClient(
@@ -305,7 +312,10 @@ class ErrorCodeAndStatsTest {
         private val impl: suspend (List<String>) -> List<String> = { it }
     ) : CloudflareTranslateClient(emptyList(), prefs) {
         override fun hasKey(): Boolean = hasKeyVal
-        override suspend fun translateBatch(texts: List<String>): List<String> = impl(texts)
+        override suspend fun translateBatch(
+            texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?
+        ): List<String> = impl(texts)
     }
 
     private class FakeNvidiaNimClient(
@@ -314,7 +324,10 @@ class ErrorCodeAndStatsTest {
         private val impl: suspend (List<String>) -> List<String> = { it }
     ) : NvidiaNimTranslateClient(emptyList(), prefs) {
         override fun hasKey(): Boolean = hasKeyVal
-        override suspend fun translateBatch(texts: List<String>): List<String> = impl(texts)
+        override suspend fun translateBatch(
+            texts: List<String>,
+            mangaHistory: Pair<List<String>, List<String>>?
+        ): List<String> = impl(texts)
     }
 
     private class FakeGoogleClient(

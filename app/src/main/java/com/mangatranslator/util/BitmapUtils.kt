@@ -40,7 +40,8 @@ val sharedHttpClient: OkHttpClient by lazy {
         .build()
 }
 
-/** Client cho LLM inference (Gemini, Groq) — cân bằng thời gian chờ generate và phát hiện nghẽn mạng nhanh. */
+/** Client cho LLM inference (Gemini, Groq) — cân bằng thời gian chờ generate và phát hiện nghẽn mạng nhanh.
+ *  Disable redirects & SSL downgrades so API keys in custom headers (e.g. x-goog-api-key) are never forwarded elsewhere. */
 val llmHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -48,6 +49,8 @@ val llmHttpClient: OkHttpClient by lazy {
         .readTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .dns(preferIpv4Dns)
         .build()
 }
@@ -332,10 +335,10 @@ fun Bitmap.toGrayscale(): Bitmap {
     return out
 }
 
-/** Mask a key for display: show first 8 chars then ****  */
+/** Mask a key for display: show only the last 4 chars (or fully mask short keys). */
 fun maskApiKey(key: String): String {
     if (key.length <= 8) return "****"
-    return key.take(8) + "****"
+    return "****" + key.takeLast(4)
 }
 
 private const val KEY_GEMINI_KEYS     = "gemini_api_keys"
@@ -369,8 +372,12 @@ private fun loadKeysWithLegacyMigration(
     val safeLegacy = legacy?.let { ApiKeySanitizer.sanitizeOrNull(it) }
     if (safeLegacy != null) {
         val keys = listOf(safeLegacy)
-        saveSanitizedKeys(prefs, prefKey, keys)
-        prefs.edit().remove(legacyKey).apply()
+        val migrated = runCatching { saveSanitizedKeys(prefs, prefKey, keys) }.isSuccess
+        if (migrated) {
+            prefs.edit().remove(legacyKey).apply()
+        } else {
+            android.util.Log.w("ApiKeyCrypto", "Legacy key migration deferred for $prefKey due to Keystore error")
+        }
         return keys
     }
     return emptyList()
@@ -379,14 +386,22 @@ private fun loadKeysWithLegacyMigration(
 private fun loadSanitizedKeys(prefs: SharedPreferences, prefKey: String): List<String> {
     val raw = prefs.getString(prefKey, null) ?: return emptyList()
     val wasEncrypted = ApiKeyCrypto.isEncrypted(raw)
-    val json = if (wasEncrypted) ApiKeyCrypto.decrypt(raw) ?: return emptyList() else raw
+    val json = if (wasEncrypted) {
+        ApiKeyCrypto.decrypt(raw) ?: run {
+            android.util.Log.w("ApiKeyCrypto", "Stored keys for $prefKey could not be decrypted (Keystore invalidated or corrupted)")
+            return emptyList()
+        }
+    } else raw
     val keys = runCatching {
         val arr = JSONArray(json)
         (0 until arr.length()).mapNotNull { ApiKeySanitizer.sanitizeOrNull(arr.optString(it)) }.distinct()
     }.getOrElse { return emptyList() }
 
     if (!wasEncrypted && ApiKeyCrypto.canEncrypt()) {
-        saveSanitizedKeys(prefs, prefKey, keys)
+        runCatching { saveSanitizedKeys(prefs, prefKey, keys) }
+            .onFailure { e ->
+                android.util.Log.w("ApiKeyCrypto", "Failed to migrate plaintext keys for $prefKey: ${e.message}")
+            }
     }
     return keys
 }
@@ -396,9 +411,11 @@ private fun saveSanitizedKeys(prefs: SharedPreferences, prefKey: String, keys: L
         keys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct().forEach { a.put(it) }
     }
     val serialized = arr.toString()
-    val stored = runCatching { ApiKeyCrypto.encrypt(serialized) }.getOrNull() ?: run {
-        if (ApiKeyCrypto.canEncrypt()) return
-        serialized
+    val stored = try {
+        ApiKeyCrypto.encrypt(serialized)
+    } catch (e: Exception) {
+        android.util.Log.e("ApiKeyCrypto", "Failed to save encrypted keys for $prefKey: ${e.javaClass.simpleName}: ${e.message}", e)
+        throw IllegalStateException("Không thể mã hóa API key bằng Android Keystore", e)
     }
     prefs.edit().putString(prefKey, stored).apply()
 }

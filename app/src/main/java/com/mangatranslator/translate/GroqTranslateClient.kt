@@ -20,9 +20,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 open class GroqTranslateClient(initialKeys: List<String>, private val prefs: SharedPreferences) {
 
-    private val apiKeys = java.util.concurrent.CopyOnWriteArrayList<String>().apply {
-        addAll(initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct())
-    }
+    private val keysLock = Any()
+    @Volatile
+    private var apiKeys: List<String> = initialKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
 
     companion object {
         const val ENDPOINT        = "https://api.groq.com/openai/v1/chat/completions"
@@ -212,13 +212,35 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
     internal var customChatEndpoint: String? = null
 
     open fun hasKey(): Boolean = apiKeys.any { it.isNotBlank() }
-    fun getKeys(): List<String> = apiKeys.toList()
+    fun getKeys(): List<String> = apiKeys
     fun getKeyCount(): Int = apiKeys.size
     fun addKey(key: String) {
         val safe = ApiKeySanitizer.sanitizeOrNull(key) ?: return
-        if (safe !in apiKeys) apiKeys.add(safe)
+        synchronized(keysLock) {
+            if (safe !in apiKeys) apiKeys = apiKeys + safe
+        }
     }
-    fun removeKey(index: Int) { if (index in apiKeys.indices) apiKeys.removeAt(index) }
+    fun removeKey(index: Int) {
+        synchronized(keysLock) {
+            if (index in apiKeys.indices) {
+                apiKeys = apiKeys.toMutableList().apply { removeAt(index) }
+                if (apiKeys.isEmpty() || currentKeyIdx.get() !in apiKeys.indices) {
+                    currentKeyIdx.set(0)
+                }
+            }
+        }
+    }
+    fun replaceKeys(newKeys: List<String>): Boolean {
+        val sanitized = newKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
+        synchronized(keysLock) {
+            if (apiKeys == sanitized) return false
+            apiKeys = sanitized
+            if (sanitized.isEmpty() || currentKeyIdx.get() !in sanitized.indices) {
+                currentKeyIdx.set(0)
+            }
+            return true
+        }
+    }
 
     /** Kiểm tra key hợp lệ bằng cách gọi /models (nhanh, 0-token, không tốn quota rate limit). */
     suspend fun testKey(key: String): Result<String> = withContext(Dispatchers.IO) {
@@ -272,9 +294,10 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                     testKeyWithCompletions(trimmedKey, fallbackError = "HTTP $responseCode")
                 }
                 else -> {
-                    val msg = runCatching {
+                    val rawMsg = runCatching {
                         JSONObject(errorDetail).getJSONObject("error").getString("message")
-                    }.getOrNull() ?: errorDetail.take(200)
+                    }.getOrNull() ?: errorDetail
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(trimmedKey), maxLength = 200)
                     error("Lỗi $responseCode: $msg")
                 }
             }
@@ -336,7 +359,8 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                 lastErr = e.message.orEmpty()
             }
         }
-        val msg = runCatching { JSONObject(lastErr).getJSONObject("error").getString("message") }.getOrNull() ?: lastErr
+        val rawMsg = runCatching { JSONObject(lastErr).getJSONObject("error").getString("message") }.getOrNull() ?: lastErr
+        val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(key), maxLength = 200)
         error("Không thể kết nối Groq: $msg")
     }
 
@@ -346,7 +370,6 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
     var sourceLanguage: SourceLanguage = SourceLanguage.JAPANESE
     var targetLanguage: TargetLanguage = TargetLanguage.VIETNAMESE
     var vnHistory: List<Pair<String, String>> = emptyList()
-    var mangaHistory: Pair<List<String>, List<String>>? = null
 
     internal fun getAvailableModels(key: String): List<String> {
         val trimmedKey = ApiKeySanitizer.sanitizeOrNull(key) ?: return emptyList()
@@ -369,7 +392,10 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
     private fun isServerError(httpCode: Int): Boolean =
         httpCode == 500 || httpCode == 502 || httpCode == 503
 
-    open suspend fun translateBatch(texts: List<String>): List<String> = withContext(Dispatchers.IO) {
+    open suspend fun translateBatch(
+        texts: List<String>,
+        mangaHistory: Pair<List<String>, List<String>>? = null
+    ): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
         val validKeys = apiKeys.mapNotNull { ApiKeySanitizer.sanitizeOrNull(it) }.distinct()
         if (validKeys.isEmpty()) throw TranslationException("Chưa cài Groq API key", 401)
@@ -399,7 +425,7 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                 val keyIdx = candidate.originalIndex
                 val key = candidate.key
                 try {
-                    val result = doTranslate(key, model, texts)
+                    val result = doTranslate(key, model, texts, mangaHistory = mangaHistory)
                     if (result.any { it.isNotBlank() }) {
                         ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                         val nextIdx = (keyIdx + 1) % validKeys.size
@@ -435,7 +461,7 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                         if (e.httpCode == 503 && modelIdx == modelsToTry.size - 1) {
                             kotlinx.coroutines.delay(1000)
                             try {
-                                val retryRes = doTranslate(key, model, texts)
+                                val retryRes = doTranslate(key, model, texts, mangaHistory = mangaHistory)
                                 if (retryRes.any { it.isNotBlank() }) {
                                     ApiKeyUsageTracker.recordSuccess(prefs, key, model = model)
                                     val nextIdx = (keyIdx + 1) % validKeys.size
@@ -484,7 +510,8 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
         model: String,
         texts: List<String>,
         allowRetryWithoutJsonMode: Boolean = true,
-        useMaxCompletionTokens: Boolean = true
+        useMaxCompletionTokens: Boolean = true,
+        mangaHistory: Pair<List<String>, List<String>>? = null
     ): List<String> {
         val isReasoningModel = model.contains("gpt-oss") || model.contains("deepseek") || model.contains("r1") || model.contains("qwen")
         // Token budget: reasoning models require headroom for chain-of-thought tokens before final answer
@@ -505,11 +532,10 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                         put(JSONObject().apply { put("role", "assistant"); put("content", JSONObject().apply { put("t", JSONArray(listOf(trans))) }.toString()) })
                     }
                 } else {
-                    // Manga page context: inject previous page as conversation turn
-                    val mh = mangaHistory
-                    if (mh != null) {
-                        put(JSONObject().apply { put("role", "user");      put("content", buildUserPrompt(mh.first)) })
-                        put(JSONObject().apply { put("role", "assistant"); put("content", JSONObject().apply { put("t", org.json.JSONArray(mh.second)) }.toString()) })
+                    // Manga page context: inject previous page snapshot as conversation turn
+                    if (mangaHistory != null) {
+                        put(JSONObject().apply { put("role", "user");      put("content", buildUserPrompt(mangaHistory.first)) })
+                        put(JSONObject().apply { put("role", "assistant"); put("content", JSONObject().apply { put("t", org.json.JSONArray(mangaHistory.second)) }.toString()) })
                     }
                 }
                 put(JSONObject().apply { put("role", "user"); put("content", buildUserPrompt(texts)) })
@@ -550,13 +576,14 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                 401  -> throw TranslationException("Groq: API key không hợp lệ", 401)
                 404  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     throw TranslationException("Groq: Model '$model' không tồn tại hoặc endpoint không hợp lệ (404): $msg", 404)
                 }
                 400  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
-                    val lower = msg.lowercase()
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: errDetail
+                    val lower = rawMsg.lowercase()
                     val isModelUnavailable = lower.contains("does not exist") ||
                         lower.contains("decommissioned") ||
                         lower.contains("not found") ||
@@ -572,17 +599,20 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                             model = model,
                             texts = texts,
                             allowRetryWithoutJsonMode = false,
-                            useMaxCompletionTokens = fallbackTokenParam
+                            useMaxCompletionTokens = fallbackTokenParam,
+                            mangaHistory = mangaHistory
                         )
                     }
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     throw TranslationException("Groq: Model '$model' không hợp lệ hoặc đã decommissioned (400): $msg", 400)
                 }
                 429  -> {
                     val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
-                    val msg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: "Vượt giới hạn request (429)"
+                    val rawMsg = runCatching { JSONObject(errDetail).getJSONObject("error").getString("message") }.getOrNull() ?: "Vượt giới hạn request (429)"
+                    val msg = ApiKeySanitizer.redactSecrets(rawMsg, listOf(safeKey), maxLength = 240)
                     // Tự động chờ và thử lại 1 lần nếu Groq chỉ bắt đợi ngắn (1-3s do TPM burst)
                     val retrySec = response.header("retry-after")?.toLongOrNull()
-                        ?: Regex("""in (\d+(?:\.\d+)?)s""").find(msg)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
+                        ?: Regex("""in (\d+(?:\.\d+)?)s""").find(rawMsg)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong()
                     if (retrySec != null && retrySec in 1..3) {
                         val retryResult = try {
                             kotlinx.coroutines.delay((retrySec * 1000L) + 500L)
@@ -607,7 +637,11 @@ open class GroqTranslateClient(initialKeys: List<String>, private val prefs: Sha
                     throw TranslationException("Groq: $msg", 429)
                 }
                 else -> {
-                    val errDetail = runCatching { response.body?.string() }.getOrNull() ?: ""
+                    val errDetail = ApiKeySanitizer.redactSecrets(
+                        runCatching { response.body?.string() }.getOrNull() ?: "",
+                        listOf(safeKey),
+                        maxLength = 240
+                    )
                     throw TranslationException("Groq API lỗi (${response.code}): $errDetail", response.code)
                 }
             }

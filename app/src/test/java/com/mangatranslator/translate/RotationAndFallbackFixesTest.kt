@@ -371,6 +371,7 @@ class RotationAndFallbackFixesTest {
         val gemini = object : GeminiTranslateClient(listOf("AIza_stream_cache_test"), prefs) {
             override suspend fun translateBatchStreaming(
                 texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?,
                 onPartialResult: suspend (index: Int, translation: String) -> Unit
             ): List<String> {
                 val call = streamCalls.incrementAndGet()
@@ -382,7 +383,10 @@ class RotationAndFallbackFixesTest {
             }
         }
         val groq = object : GroqTranslateClient(listOf("gsk_fallback_postprocess"), prefs) {
-            override suspend fun translateBatch(texts: List<String>): List<String> =
+            override suspend fun translateBatch(
+                texts: List<String>,
+                mangaHistory: Pair<List<String>, List<String>>?
+            ): List<String> =
                 listOf("Tạm biệtっ！") // contains trailing CJK kana + fullwidth punct
         }
         val router = TranslationRouter(

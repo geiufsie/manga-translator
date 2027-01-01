@@ -55,11 +55,11 @@ open class NvidiaNimTranslateClient(
 
     override fun resolveChatEndpoint(rawKey: String): String =
         customEndpoint
-            ?: prefs.getString(PREF_ENDPOINT, DEFAULT_ENDPOINT)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(PREF_ENDPOINT, null)?.takeIf { it.isNotBlank() }?.let { requireHttpsPrefEndpoint(it) }
             ?: DEFAULT_ENDPOINT
 
     override fun resolveModelsEndpoint(rawKey: String): String =
         customModelsUrl
-            ?: prefs.getString(PREF_MODELS_URL, DEFAULT_MODELS_URL)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(PREF_MODELS_URL, null)?.takeIf { it.isNotBlank() }?.let { requireHttpsPrefEndpoint(it) }
             ?: DEFAULT_MODELS_URL
 }

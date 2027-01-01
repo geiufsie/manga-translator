@@ -94,18 +94,23 @@ object BertOcrCorrector {
 
     /**
      * Correct OCR errors in [text]. Returns [text] unchanged if not initialized.
-     * Thread-safety: not thread-safe — call only from a single coroutine context.
+     * Thread-safety: synchronized on [BertOcrCorrector] to protect shared buffers and ONNX session.
      */
     fun correct(text: String): String {
-        if (!initialized || session == null || text.isBlank()) return text
-        return if (isV2) correctV2(text) else correctV1(text)
+        if (!initialized || text.isBlank()) return text
+        synchronized(this) {
+            if (!initialized || session == null) return text
+            return if (isV2) correctV2(text) else correctV1(text)
+        }
     }
 
     fun close() {
-        runCatching { session?.close() }
-        session = null
-        initialized = false
-        isV2 = false
+        synchronized(this) {
+            runCatching { session?.close() }
+            session = null
+            initialized = false
+            isV2 = false
+        }
     }
 
     // Initialization

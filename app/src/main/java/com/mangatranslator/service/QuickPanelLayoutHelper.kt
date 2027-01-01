@@ -9,9 +9,10 @@ import kotlin.math.roundToInt
 /**
  * Pure, framework-independent layout and state helpers for the Bottom Sheet Quick Panel.
  */
-internal object QuickPanelLayoutHelper {
+object QuickPanelLayoutHelper {
 
     const val TAB_COUNT = 4
+    const val BROWSER_TAB_COUNT = 5
     const val DEFAULT_HEIGHT_FRACTION = 0.75f
     const val MIN_SHEET_HEIGHT_PX = 360
     const val SWIPE_DISMISS_FRACTION = 0.25f
@@ -231,4 +232,16 @@ internal object QuickPanelLayoutHelper {
     /** Charspot vs Hayai ONNX selector only applies to Japanese OCR; EN/CN always use PP-OCRv5. */
     fun shouldShowOcrBackendSelector(sourceLanguage: SourceLanguage): Boolean =
         sourceLanguage == SourceLanguage.JAPANESE
+
+    /** Fan Translation sub-tab only operates inside OverlayService, never in Browser mode. */
+    fun shouldShowFanTab(isBrowserMode: Boolean): Boolean = !isBrowserMode
+
+    /** Font size stepper only applies to OverlayService; OffscreenBubbleRenderer auto-sizes text. */
+    fun shouldShowFontSizeStepper(isBrowserMode: Boolean): Boolean = !isBrowserMode
+
+    /** Custom font file picker requires OverlayService; hidden inside Browser Settings. */
+    fun shouldShowFontImportAction(isBrowserMode: Boolean): Boolean = !isBrowserMode
+
+    /** Night-filter screen-capture inversion only applies to OverlayService, never Browser mode. */
+    fun shouldShowNightFilterFix(isBrowserMode: Boolean): Boolean = !isBrowserMode
 }

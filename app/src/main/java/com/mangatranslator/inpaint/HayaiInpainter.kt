@@ -30,7 +30,9 @@ class HayaiInpainter(private val context: Context) {
 
     data class InpaintStats(
         val roiPasses: Int,
-        val inferMs: Long
+        val inferMs: Long,
+        val oversizedPasses: Int = 0,
+        val maxRoiSide: Int = 0
     )
 
     private val ortEnv: OrtEnvironment = OrtEnvironment.getEnvironment()
@@ -66,7 +68,8 @@ class HayaiInpainter(private val context: Context) {
         holeMask: BooleanArray,
         w: Int,
         h: Int,
-        bwSnap: Boolean = true
+        bwSnap: Boolean = true,
+        bubbleBounds: List<InpaintMaskOps.RoiBox> = emptyList()
     ): InpaintStats {
         var anyHole = false
         for (m in holeMask) {
@@ -104,13 +107,22 @@ class HayaiInpainter(private val context: Context) {
             remaining = holeMask.copyOf()
         }
 
-        val clustering = InpaintMaskOps.clusterMaskRois(remaining, cw, ch, CROP_SIZE, MIN_CONTEXT)
+        val clustering = InpaintMaskOps.clusterMaskRois(
+            remaining,
+            cw,
+            ch,
+            CROP_SIZE,
+            MIN_CONTEXT,
+            sameBubbleBounds = bubbleBounds
+        )
         val labels = clustering.labels
         val clusters = clustering.clusters
         if (clusters.isEmpty()) return InpaintStats(0, 0L)
 
         val maxNativeSpan = CROP_SIZE - 2 * MIN_CONTEXT
         var inferMsTotal = 0L
+        var oversizedPasses = 0
+        var maxRoiSide = 0
 
         for (cluster in clusters) {
             val box = cluster.box
@@ -160,10 +172,14 @@ class HayaiInpainter(private val context: Context) {
 
             val predPixels: IntArray
             if (isNative) {
+                if (CROP_SIZE > maxRoiSide) maxRoiSide = CROP_SIZE
                 val (pred, ms) = infer512(cropPixels, cropCtxMask)
                 inferMsTotal += ms
                 predPixels = pred
             } else {
+                oversizedPasses++
+                val roiMax = max(rw, rh)
+                if (roiMax > maxRoiSide) maxRoiSide = roiMax
                 // Oversized cluster (> 368px): resize to 512, infer, resize back
                 val srcBmp = Bitmap.createBitmap(cropPixels, rw, rh, Bitmap.Config.ARGB_8888)
                 val sqBmp = Bitmap.createScaledBitmap(srcBmp, CROP_SIZE, CROP_SIZE, true)
@@ -213,7 +229,7 @@ class HayaiInpainter(private val context: Context) {
                 System.arraycopy(paddedCanvas, y * cw, canvasArgb, y * w, w)
             }
         }
-        return InpaintStats(clusters.size, inferMsTotal)
+        return InpaintStats(clusters.size, inferMsTotal, oversizedPasses, maxRoiSide)
     }
 
     private fun infer512(rgbArgb512: IntArray, mask512: BooleanArray): Pair<IntArray, Long> {

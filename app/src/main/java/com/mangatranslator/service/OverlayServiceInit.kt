@@ -10,6 +10,7 @@ import com.mangatranslator.ocr.OcrRouter
 import com.mangatranslator.ocr.PaddleOcrEngine
 import com.mangatranslator.ocr.SourceLanguage
 import com.mangatranslator.translate.*
+import com.mangatranslator.util.ApiKeyUsageTracker
 import com.mangatranslator.util.BertOcrCorrector
 import com.mangatranslator.util.UiStrings
 import com.mangatranslator.util.loadGeminiKeys
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 private fun sourceLanguageFromPref(code: String?): SourceLanguage = when (code) {
     "EN" -> SourceLanguage.ENGLISH
     "CN" -> SourceLanguage.CHINESE
+    "KR" -> SourceLanguage.KOREAN
     else -> SourceLanguage.JAPANESE
 }
 
@@ -37,7 +39,20 @@ internal fun OverlayService.initializePipelineExt() {
     Log.i("MangaTranslator", "initializePipeline: start")
 
     Log.i("MangaTranslator", "initializePipeline: creating ScreenCaptureService")
-    screenCaptureService = ScreenCaptureService(mediaProjection!!, displayMetrics, windowManager)
+    val projection = mediaProjection
+        ?: throw IllegalStateException("MediaProjection is null")
+    screenCaptureService = ScreenCaptureService(
+        mediaProjection = projection,
+        displayMetrics = displayMetrics,
+        windowManager = windowManager,
+        onProjectionStopped = {
+            Log.w("MangaTranslator", "MediaProjection stopped by system — shutting down OverlayService")
+            tapHandler.post {
+                showErrorCode(com.mangatranslator.model.ErrorCode.PROJECTION_STOPPED.code)
+                stopSelf()
+            }
+        }
+    )
 
     Log.i("MangaTranslator", "initializePipeline: loading MangaVisionDetector (Panel+Bubble)")
     mangaVisionDetector = try {
@@ -59,6 +74,7 @@ internal fun OverlayService.initializePipelineExt() {
 
     Log.i("MangaTranslator", "initializePipeline: init PaddleOCR (PP-OCRv5)")
     val prefs = getSharedPreferences(OverlayService.PREFS_NAME, Context.MODE_PRIVATE)
+    ApiKeyUsageTracker.migrateLegacyStats(prefs)
     val langStr = prefs.getString("source_language", "JP")
     val initialSrcLang = sourceLanguageFromPref(langStr)
     paddleOcrEngine = try {

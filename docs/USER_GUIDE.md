@@ -8,14 +8,49 @@
 
 ---
 
-## 1. Cài đặt & cấp quyền lần đầu
+## 1. Mở ứng dụng & cấp quyền Overlay khi cần
 
-Khi mở ứng dụng lần đầu, hãy cấp đủ **3 quyền** theo thứ tự:
-1. **Thông báo** *(Android 13+)* — giúp dịch vụ chạy ổn định ở nền.
-2. **Hiển thị trên ứng dụng khác** — cho phép hiện nút nổi và bản dịch đè lên app đọc truyện/trình duyệt.
-3. **Chụp màn hình** — chỉ chụp đúng lúc bạn bấm dịch; ảnh được xử lý hoàn toàn trên máy.
+Khi mở ứng dụng, app **vào thẳng Trình duyệt dịch (trang mở đầu)** — **không cần cấp quyền Overlay hay chụp màn hình** khi đọc truyện web.
+- **Trình duyệt dịch** *(mặc định)* — giao diện mở đầu giống trình duyệt hiện đại (ô tìm kiếm/URL, lưới trang web đã lưu có thể thêm/sửa/xóa, lịch sử gần đây), hỗ trợ **DoH / Proxy chống nhà mạng chặn**, **Dịch trực tiếp trên web** và **Reader Mode**.
+- **Chế độ Overlay (Visual Novel / app ngoài)** — chạm thẻ **`Chế độ Overlay (Visual Novel)`** ngay trên trang mở đầu, trong **`Menu (⋮)`**, hoặc **`Cài đặt (⚙)`** (hoặc bật từ ô Quick Settings tile). Chỉ khi đó app mới yêu cầu **3 quyền** theo thứ tự:
+  1. **Thông báo** *(Android 13+)* — giúp dịch vụ chạy ổn định ở nền.
+  2. **Hiển thị trên ứng dụng khác** — cho phép hiện nút nổi và bản dịch đè lên Visual Novel/app đọc truyện.
+  3. **Chụp màn hình** — chỉ chụp đúng lúc bạn bấm dịch; ảnh được xử lý hoàn toàn trên máy.
 
-Sau khi cấp xong, **nút nổi** sẽ xuất hiện trên màn hình. Bạn mở app đọc truyện bất kỳ và bắt đầu sử dụng.
+---
+
+## 1B. Sử dụng Trình duyệt dịch, trang mở đầu, chống chặn & Reader Mode
+
+1. **Trang mở đầu & duyệt web tối giản (`BrowserActivity`):**
+   - **Trang mở đầu (Start Page):** hiển thị ngay khi mở app hoặc khi chạm nút **Trang chủ (`⌂`)** — gồm ô tìm kiếm/nhập URL, nút chuyển nhanh **`Chế độ Overlay (Visual Novel)`**, lưới **Trang đã lưu** (`+ Thêm trang`, chạm giữ ô để sửa tên/URL hoặc xóa) và danh sách **Lịch sử gần đây**.
+   - Thanh trên gồm **Quay lại (`‹`)**, **Trang chủ (`⌂`)**, nút **`Dịch`** *(mặc định TẮT khi mở app)*, **ô URL/tìm kiếm**, **Cài đặt (`⚙`)**, và **Menu (`⋮`: Lưu trang / Tiến / Tải lại / Chế độ đọc / Chặn quảng cáo / Trang đã lưu / Lịch sử / Chế độ Overlay)**.
+   - **Chặn quảng cáo tích hợp (`Chặn quảng cáo`, mặc định BẬT):** chặn domain/subdomain quảng cáo, pop-under, tracker, redirect clickjack và ẩn khung quảng cáo bằng CSS gọn nhẹ (tương tự Brave/Cốc Cốc). Không chặn CDN ảnh truyện hay trang xác minh bot; hoạt động cả khi bật lẫn tắt VPN. Có thể bật/tắt nhanh trong **`Menu (⋮)`** hoặc **`⚙ → Riêng tư`**.
+   - Nếu trang yêu cầu đăng nhập hoặc xác minh người dùng, bạn thao tác trực tiếp ngay trong trình duyệt.
+2. **Tránh bị nhà mạng chặn (`⚙ → Mạng`):**
+   - **DNS-over-HTTPS (DoH):** mặc định bật **`Cloudflare (1.1.1.1)`**; có thể đổi sang `Google (8.8.8.8)`, `AdGuard DNS`, tắt, hoặc nhập URL DoH HTTPS tùy chỉnh (có sẵn IP bootstrap trực tiếp).
+   - **Tự động nhường mạng gốc khi bật VPN hệ thống:** khi máy đang bật VPN (`tun0`/`TRANSPORT_VPN`), trình duyệt tự động tạm bỏ qua tầng DoH OkHttp để Chromium xử lý trực tiếp qua VPN, tránh xung đột cookie hoặc lỗi tải ảnh/logo.
+   - **Proxy HTTP / SOCKS5:** nhập giao thức, host, port để định tuyến toàn bộ lưu lượng `WebView` qua proxy (`ProxyController`).
+   - Có nút **`Kiểm tra kết nối mạng`** để thử ngay độ trễ/mã HTTP.
+   - *Lưu ý kỹ thuật:* **DoH** xử lý triệt để chặn/giả mạo DNS. Nếu nhà mạng chặn **SNI/DPI**, hãy bật **Proxy HTTP/SOCKS5** hoặc bấm **`Mở Cài đặt mạng Android`** để bật Private DNS / VPN hệ thống (như WARP `1.1.1.1`).
+3. **Dịch trực tiếp trên trang web (`Dịch`) & Reader Mode:**
+   - **Dịch trực tiếp trên web:** chạm nút **`Dịch`** cạnh nút Trang chủ (`⌂`) để tự động quét các ảnh `<img>` trên trang (ưu tiên ảnh đang hiện trên màn hình trước, tự quét cuốn chiếu khi cuộn SPA), dịch bằng cùng pipeline AI/cache `150 MB` và thay thế ảnh trực tiếp bằng URL nội bộ cùng origin (`/__mt_translated__/<sha256>.jpg` — tương thích CSP `'self'`, không phình base64). Tắt nút này sẽ khôi phục ngay ảnh gốc (bao gồm `srcset` và `<picture><source>`).
+   - **Chế độ đọc (Reader Mode):** mở trong **`Menu (⋮) → Chế độ đọc (Reader)`** để bóc ảnh sang trình đọc native (dùng chung cache đĩa với chế độ Dịch trực tiếp).
+   - Hỗ trợ **3 kiểu đọc:** `Webtoon ↓` (cuộn dọc), `Manga (R→L)`, `Comic (L→R)`.
+   - Chạm ngắn vào trang để đổi nhanh **Gốc ↔ Dịch**; chạm đúp hoặc chụm 2 ngón để phóng to (`1x–3.2x`).
+   - **Auto Pre-translate** *(mặc định bật)*: tự động dịch trang đang xem + **2 trang kế tiếp** ở nền, tự hủy job cũ khi nhảy trang và lưu **cache LRU `150 MB` trên đĩa** (có nút xóa trong cài đặt).
+
+### Debug nhanh qua Logcat
+
+```powershell
+adb logcat -s MTBrowser MTAdBlock MTReader MTNetwork MTExtractor MTCache MTOffscreen MTEngine
+```
+
+- `MTAdBlock`: số request/redirect quảng cáo và tracker bị chặn trên từng trang.
+- `MTNetwork`: chế độ DoH/Proxy, mã HTTP, thời gian tải ảnh và kết quả kiểm tra kết nối *(không in cookie/API key)*.
+- `MTBrowser`: điều hướng trang, chặn pop-up/redirect, số ảnh DOM quét được.
+- `MTExtractor`: số trang truyện bóc được và kích thước ảnh mẫu.
+- `MTReader` / `MTCache`: cache HIT/MISS, pre-translate window, hủy job nền, LRU eviction.
+- `MTEngine` / `MTOffscreen`: thời gian Detect / OCR / Translate / Render từng trang.
 
 ---
 

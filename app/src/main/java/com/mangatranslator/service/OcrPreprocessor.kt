@@ -72,6 +72,10 @@ class OcrPreprocessor(
                 paddleOcrEngine.recognize(crop, isChinese = true),
                 SourceLanguage.CHINESE
             )
+            SourceLanguage.KOREAN -> PaddleOcrUtils.filterByLanguage(
+                paddleOcrEngine.recognize(crop, isChinese = false, isKorean = true),
+                SourceLanguage.KOREAN
+            )
         }
     }
 
@@ -107,6 +111,13 @@ class OcrPreprocessor(
                 if (r0.isNotBlank()) return r0
                 val otsu = crop.otsuAdaptiveBinarize()
                 try { filterCn(paddleOcrEngine.recognize(otsu, isChinese = true)) } finally { otsu.recycle() }
+            }
+            SourceLanguage.KOREAN -> {
+                fun filterKr(raw: String) = PaddleOcrUtils.filterByLanguage(raw, SourceLanguage.KOREAN)
+                val r0 = filterKr(paddleOcrEngine.recognize(crop, isChinese = false, isKorean = true))
+                if (r0.isNotBlank()) return r0
+                val otsu = crop.otsuAdaptiveBinarize()
+                try { filterKr(paddleOcrEngine.recognize(otsu, isChinese = false, isKorean = true)) } finally { otsu.recycle() }
             }
             SourceLanguage.JAPANESE -> {
                 suspend fun ocr(b: Bitmap): String =

@@ -118,7 +118,8 @@ object DetectionSortUtils {
     fun sortReadingOrder(
         results: List<OcrResult>,
         panelBoxes: List<Rect>,
-        comicMode: Boolean = false
+        comicMode: Boolean = false,
+        webtoonMode: Boolean = false
     ): List<OcrResult> {
         if (results.size <= 1) return results
         val bubbleBBoxes = results.map { r ->
@@ -127,8 +128,42 @@ object DetectionSortUtils {
         val panelBBoxes = panelBoxes.map { p ->
             floatArrayOf(p.left.toFloat(), p.top.toFloat(), p.right.toFloat(), p.bottom.toFloat())
         }
-        val order = sortReadingOrderIndices(bubbleBBoxes, panelBBoxes, comicMode)
+        val order = if (webtoonMode) {
+            sortWebtoonIndices(bubbleBBoxes)
+        } else {
+            sortReadingOrderIndices(bubbleBBoxes, panelBBoxes, comicMode)
+        }
         return order.map { results[it] }
+    }
+
+    /**
+     * Vertical top-to-bottom Webtoon reading order: strictly groups bubbles into horizontal bands
+     * from top to bottom and orders left-to-right within each band. Ideal for vertical-scroll Korean
+     * webtoons/manhwa where speech bubbles stagger down the strip.
+     */
+    fun sortWebtoonIndices(bubbleBoxes: List<FloatArray>): List<Int> {
+        val n = bubbleBoxes.size
+        if (n <= 1) return List(n) { it }
+        val byTop = (0 until n).sortedWith(compareBy({ bubbleBoxes[it][1] }, { bubbleBoxes[it][0] }))
+        val bands = ArrayList<MutableList<Int>>()
+        for (idx in byTop) {
+            val r = bubbleBoxes[idx]
+            val cy = (r[1] + r[3]) * 0.5f
+            val h = (r[3] - r[1]).coerceAtLeast(1f)
+            val targetBand = bands.lastOrNull()?.takeIf { band ->
+                val ref = bubbleBoxes[band[0]]
+                val refCy = (ref[1] + ref[3]) * 0.5f
+                val refH = (ref[3] - ref[1]).coerceAtLeast(1f)
+                val overlapY = minOf(ref[3], r[3]) - maxOf(ref[1], r[1])
+                overlapY > minOf(refH, h) * 0.35f || kotlin.math.abs(cy - refCy) <= minOf(refH, h) * 0.45f
+            }
+            if (targetBand != null) {
+                targetBand.add(idx)
+            } else {
+                bands.add(mutableListOf(idx))
+            }
+        }
+        return bands.flatMap { band -> band.sortedBy { bubbleBoxes[it][0] } }
     }
 
     /**

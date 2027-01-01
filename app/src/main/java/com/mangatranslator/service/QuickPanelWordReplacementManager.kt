@@ -13,21 +13,21 @@ import com.mangatranslator.translate.WordReplacementRule
 import com.mangatranslator.util.UiStrings
 
 /**
- * In-sheet Quick Panel subpage allowing users to add, edit, delete, toggle, or clear
+ * In-sheet subpage allowing users to add, edit, delete, toggle, or clear
  * custom post-translation word replacement rules on the fly.
+ * Shared across Quick Panel and Browser Settings via [QuickPanelTabHost].
  */
-internal fun QuickPanelController.buildWordReplacementManager(onBack: () -> Unit): View {
-    val k = kit
-    val ctx = service
+fun buildWordReplacementManager(host: QuickPanelTabHost, onBack: () -> Unit): View {
+    val k = host.kit
+    val ctx = host.context
 
-    val rules = service.translationRouter.wordReplacementRules.toMutableList()
+    val rules = host.wordReplacementRules.toMutableList()
     var editingIndex = -1
     var confirmClearArmed = false
 
     fun persistAndInvalidateCache() {
-        service.translationRouter.setWordReplacementRules(rules)
-        service.cachedLayouts = null
-        service.cachedFrameHash = 0L
+        host.wordReplacementRules = rules.toList()
+        host.onDisplayOrTranslationChanged(coalesce = false)
     }
 
     val root = LinearLayout(ctx).apply {
@@ -105,11 +105,10 @@ internal fun QuickPanelController.buildWordReplacementManager(onBack: () -> Unit
                 "Tự động áp dụng cả chữ thường, Viết hoa đầu câu và VIẾT HOA",
                 "Automatically matches lowercase, Capitalized, and UPPERCASE"
             ),
-            checked = service.translationRouter.wordReplacementsEnabled
+            checked = host.wordReplacementsEnabled
         ) { enabled ->
-            service.translationRouter.setWordReplacementsEnabled(enabled)
-            service.cachedLayouts = null
-            service.cachedFrameHash = 0L
+            host.wordReplacementsEnabled = enabled
+            host.onDisplayOrTranslationChanged(coalesce = false)
         })
     })
 

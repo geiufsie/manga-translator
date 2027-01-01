@@ -167,7 +167,8 @@ internal object VnLayoutHelper {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return ""
         val joined = when (language) {
-            SourceLanguage.ENGLISH -> trimmed
+            SourceLanguage.ENGLISH,
+            SourceLanguage.KOREAN -> trimmed
                 .replace(RE_HYPHEN_BREAK, "$1$2")
                 .lines()
                 .map { it.trim() }

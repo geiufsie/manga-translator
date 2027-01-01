@@ -492,14 +492,17 @@ class VnModeController(
                     // 1. Sample live screen WITHOUT hiding the current overlay (zero-flicker!)
                     val probeFull = getScreenCaptureService().captureScreen()
                     val regionsToUpdate = mutableListOf<Int>()
-                    for (i in regions.indices) {
-                        val crop = probeFull.safeCrop(regions[i]) ?: continue
-                        val currLuma = try { sampleLumaGrid(crop) } finally { if (!crop.isRecycled) crop.recycle() }
-                        if (VnLayoutHelper.hasUnderlyingSceneChanged(postOverlayLuma[i], currLuma)) {
-                            regionsToUpdate.add(i)
+                    try {
+                        for (i in regions.indices) {
+                            val crop = probeFull.safeCrop(regions[i]) ?: continue
+                            val currLuma = try { sampleLumaGrid(crop) } finally { if (!crop.isRecycled) crop.recycle() }
+                            if (VnLayoutHelper.hasUnderlyingSceneChanged(postOverlayLuma[i], currLuma)) {
+                                regionsToUpdate.add(i)
+                            }
                         }
+                    } finally {
+                        if (!probeFull.isRecycled) probeFull.recycle()
                     }
-                    probeFull.recycle()
 
                     if (regionsToUpdate.isNotEmpty()) {
                         // 2. Underlying text/scene changed: hide old overlay, wait for typewriter animation
@@ -510,12 +513,15 @@ class VnModeController(
                         if (!isActive || !vnMode || !vnRealtimeEnabled) continue
 
                         val cleanFull = getScreenCaptureService().captureScreen()
-                        val crops = regionsToUpdate.mapNotNull { i ->
-                            val crop = cleanFull.safeCrop(regions[i]) ?: return@mapNotNull null
-                            lastIsDarks[i] = crop.isDark()
-                            i to crop
+                        val crops = try {
+                            regionsToUpdate.mapNotNull { i ->
+                                val crop = cleanFull.safeCrop(regions[i]) ?: return@mapNotNull null
+                                lastIsDarks[i] = crop.isDark()
+                                i to crop
+                            }
+                        } finally {
+                            if (!cleanFull.isRecycled) cleanFull.recycle()
                         }
-                        cleanFull.recycle()
 
                         val lang = getOcrRouter().selectedLanguage
                         val ocrResults = coroutineScope {
@@ -612,15 +618,18 @@ class VnModeController(
                         delay(110)
                         if (isActive && vnMode && vnRealtimeEnabled) {
                             val postFull = getScreenCaptureService().captureScreen()
-                            for (i in regions.indices) {
-                                if (i in failedIndices) {
-                                    postOverlayLuma.remove(i)
-                                    continue
+                            try {
+                                for (i in regions.indices) {
+                                    if (i in failedIndices) {
+                                        postOverlayLuma.remove(i)
+                                        continue
+                                    }
+                                    val crop = postFull.safeCrop(regions[i]) ?: continue
+                                    postOverlayLuma[i] = try { sampleLumaGrid(crop) } finally { if (!crop.isRecycled) crop.recycle() }
                                 }
-                                val crop = postFull.safeCrop(regions[i]) ?: continue
-                                postOverlayLuma[i] = try { sampleLumaGrid(crop) } finally { if (!crop.isRecycled) crop.recycle() }
+                            } finally {
+                                if (!postFull.isRecycled) postFull.recycle()
                             }
-                            postFull.recycle()
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -660,11 +669,14 @@ class VnModeController(
                 }
                 val fullBitmap = getScreenCaptureService().captureScreen()
                 onRevealProcessingIndicator(8, 12)
-                val crops = regions.mapIndexedNotNull { i, region ->
-                    val crop = fullBitmap.safeCrop(region) ?: return@mapIndexedNotNull null
-                    Triple(i, crop, crop.isDark())
+                val crops = try {
+                    regions.mapIndexedNotNull { i, region ->
+                        val crop = fullBitmap.safeCrop(region) ?: return@mapIndexedNotNull null
+                        Triple(i, crop, crop.isDark())
+                    }
+                } finally {
+                    if (!fullBitmap.isRecycled) fullBitmap.recycle()
                 }
-                fullBitmap.recycle()
 
                 val lang = getOcrRouter().selectedLanguage
                 val totalVnOcr = crops.size.coerceAtLeast(1)
@@ -1123,7 +1135,8 @@ class VnModeController(
         val lang = getOcrRouter().selectedLanguage
         return when (lang) {
             SourceLanguage.ENGLISH,
-            SourceLanguage.CHINESE ->
+            SourceLanguage.CHINESE,
+            SourceLanguage.KOREAN ->
                 com.mangatranslator.ocr.PaddleOcrUtils.filterByLanguage(text, lang)
             SourceLanguage.JAPANESE -> text
                 .lines().filter { line ->

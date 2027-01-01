@@ -9,6 +9,10 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 
+# AndroidX WebKit (ProxyController)
+-keep class androidx.webkit.** { *; }
+-dontwarn androidx.webkit.**
+
 # ML Kit
 -keep class com.google.mlkit.** { *; }
 

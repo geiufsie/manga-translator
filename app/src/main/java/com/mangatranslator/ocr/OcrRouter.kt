@@ -8,7 +8,8 @@ import android.graphics.Bitmap
 enum class SourceLanguage {
     JAPANESE,
     ENGLISH,
-    CHINESE
+    CHINESE,
+    KOREAN
 }
 
 /**
@@ -70,6 +71,10 @@ class OcrRouter(
                 paddleOcr.recognize(bitmap, isChinese = true),
                 SourceLanguage.CHINESE
             )
+            SourceLanguage.KOREAN -> PaddleOcrUtils.filterByLanguage(
+                paddleOcr.recognize(bitmap, isChinese = false, isKorean = true),
+                SourceLanguage.KOREAN
+            )
         }
     }
 
@@ -98,6 +103,9 @@ class OcrRouter(
         } else {
             hayaiOcr.releaseSessions()
             charspotOcr.releaseSession()
+            if (selectedLanguage != SourceLanguage.KOREAN) {
+                paddleOcr.releaseKoreanSessions()
+            }
         }
     }
 }

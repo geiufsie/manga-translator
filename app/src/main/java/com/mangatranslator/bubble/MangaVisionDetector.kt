@@ -240,7 +240,8 @@ class MangaVisionDetector(private val context: Context) {
         scope: CoroutineScope,
         returnDebugBitmap: Boolean = false,
         enableBubble: Boolean = true,
-        enablePanel: Boolean = true
+        enablePanel: Boolean = true,
+        bubbleConfThreshold: Float = BUBBLE_CONF_THRESHOLD
     ): StagedVisionResult {
         val stats = mutableMapOf<String, Long>()
         val allStart = SystemClock.uptimeMillis()
@@ -261,7 +262,7 @@ class MangaVisionDetector(private val context: Context) {
             try {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
                 val t0 = SystemClock.uptimeMillis()
-                val res = runBubbleDetector(bitmap, sharedInput)
+                val res = runBubbleDetector(bitmap, sharedInput, bubbleConfThreshold)
                 stats["Bubble"] = SystemClock.uptimeMillis() - t0
                 res
             } finally {
@@ -414,7 +415,11 @@ class MangaVisionDetector(private val context: Context) {
     /**
      * Bubble detector (YOLO26n-seg 896×896): output shape [1, 38, 16464] — layout [C, N], protos [1, 32, 224, 224].
      */
-    private fun runBubbleDetector(bitmap: Bitmap, input: TensorInfo): List<BubbleInfo> {
+    private fun runBubbleDetector(
+        bitmap: Bitmap,
+        input: TensorInfo,
+        confThreshold: Float = BUBBLE_CONF_THRESHOLD
+    ): List<BubbleInfo> {
         val (tensor, ratio, dw, dh) = input
 
         data class BubbleCandidate(
@@ -449,7 +454,7 @@ class MangaVisionDetector(private val context: Context) {
                 val score0 = score0Row[col]
                 val score1 = score1Row[col]
                 val conf = if (score0 > score1) score0 else score1
-                if (conf > BUBBLE_CONF_THRESHOLD) {
+                if (conf > confThreshold) {
                     val type = if (score0 > score1) BubbleType.DIALOGUE else BubbleType.NARRATIVE
                     val cx = detBuf.get(col)
                     val cy = detBuf.get(n + col)

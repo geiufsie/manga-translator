@@ -128,6 +128,10 @@ class TranslationRouter(
                     TargetLanguage.JAPANESE, TargetLanguage.CHINESE -> false
                     else -> isMajorityJapanese(text)
                 }
+                SourceLanguage.KOREAN -> when (target) {
+                    TargetLanguage.KOREAN -> false
+                    else -> text.any { c -> c.code in 0xAC00..0xD7A3 }
+                }
             }
         }
     }
@@ -167,7 +171,8 @@ class TranslationRouter(
         translationCache.evictAll()
     }
 
-    // Stats
+    // Stats (guarded by statsLock so overlapping API calls never race or lose updates)
+    private val statsLock = Any()
     private val statsMap = TranslationEngine.values().associateWith { EngineStats() }
     private val consecutiveServerErrors = ConcurrentHashMap<TranslationEngine, Int>()
     private var statsDay = todayEpochDay()
@@ -201,14 +206,20 @@ class TranslationRouter(
 
     private fun checkStatsReset() {
         val today = todayEpochDay()
-        if (statsDay != today) {
-            statsDay = today
-            statsMap.values.forEach { it.reset() }
-            persistStats()
+        synchronized(statsLock) {
+            if (statsDay != today) {
+                statsDay = today
+                statsMap.values.forEach { it.reset() }
+                persistStatsLocked()
+            }
         }
     }
 
     private fun persistStats() {
+        synchronized(statsLock) { persistStatsLocked() }
+    }
+
+    private fun persistStatsLocked() {
         val p = prefs ?: return
         p.edit().apply {
             putLong("stats_day", statsDay)
@@ -228,20 +239,22 @@ class TranslationRouter(
         val p = prefs ?: return
         val today = todayEpochDay()
         val savedDay = p.getLong("stats_day", -1L)
-        if (savedDay != today) {
-            statsDay = today
-            statsMap.values.forEach { it.reset() }
-            persistStats()
-            return
-        }
-        statsDay = savedDay
-        for (e in TranslationEngine.values()) {
-            val s = statsMap.getValue(e)
-            s.ok            = p.getInt("stats_${e.name}_ok",    0)
-            s.fail          = p.getInt("stats_${e.name}_fail",  0)
-            s.total         = p.getInt("stats_${e.name}_total", 0)
-            s.lastError     = p.getInt("stats_${e.name}_lerr",  0)
-            s.lastErrorCode = p.getString("stats_${e.name}_lcode", "") ?: ""
+        synchronized(statsLock) {
+            if (savedDay != today) {
+                statsDay = today
+                statsMap.values.forEach { it.reset() }
+                persistStatsLocked()
+                return
+            }
+            statsDay = savedDay
+            for (e in TranslationEngine.values()) {
+                val s = statsMap.getValue(e)
+                s.ok            = p.getInt("stats_${e.name}_ok",    0)
+                s.fail          = p.getInt("stats_${e.name}_fail",  0)
+                s.total         = p.getInt("stats_${e.name}_total", 0)
+                s.lastError     = p.getInt("stats_${e.name}_lerr",  0)
+                s.lastErrorCode = p.getString("stats_${e.name}_lcode", "") ?: ""
+            }
         }
     }
 
@@ -250,20 +263,34 @@ class TranslationRouter(
         return statsMap.getValue(engine)
     }
 
+    private val historyLock = Any()
+
     // VN conversation history — only used when vnModeActive = true
     var vnModeActive: Boolean = false
     private val vnHistory = mutableListOf<Pair<String, String>>()  // (original OCR, translated)
     private val MAX_VN_HISTORY_CHARS = 3000  // trim oldest when total chars exceed this
 
     private var vnHistoryTotalChars = 0
-    fun clearVnHistory() { vnHistory.clear(); vnHistoryTotalChars = 0; syncVnHistoryToClients() }
-    fun vnHistorySize(): Int = vnHistory.size
+    fun clearVnHistory() {
+        synchronized(historyLock) {
+            vnHistory.clear()
+            vnHistoryTotalChars = 0
+            syncVnHistoryToClientsLocked()
+        }
+    }
+    fun vnHistorySize(): Int = synchronized(historyLock) { vnHistory.size }
 
     // Manga page history — stores previous page for context (1-page lookback)
     private var mangaHistory: Pair<List<String>, List<String>>? = null  // (originals, translations)
     private var lastMangaTexts: List<String>? = null
     private var lastMangaTranslations: List<String>? = null
-    fun clearMangaHistory() { mangaHistory = null; lastMangaTexts = null; lastMangaTranslations = null; syncMangaHistoryToClients() }
+    fun clearMangaHistory() {
+        synchronized(historyLock) {
+            mangaHistory = null
+            lastMangaTexts = null
+            lastMangaTranslations = null
+        }
+    }
 
     private val aiEngines = setOf(
         TranslationEngine.GEMINI, TranslationEngine.GROQ,
@@ -318,6 +345,10 @@ class TranslationRouter(
     }
 
     private fun syncVnHistoryToClients() {
+        synchronized(historyLock) { syncVnHistoryToClientsLocked() }
+    }
+
+    private fun syncVnHistoryToClientsLocked() {
         val hist = vnHistory.toList()
         gemini.vnHistory      = hist
         groq.vnHistory        = hist
@@ -326,21 +357,31 @@ class TranslationRouter(
         localGemma?.vnHistory = hist
     }
 
-    private fun syncMangaHistoryToClients() {
-        val h = mangaHistory
-        gemini.mangaHistory      = h
-        groq.mangaHistory        = h
-        cloudflare.mangaHistory  = h
-        nvidiaNim.mangaHistory   = h
-        localGemma?.mangaHistory = h
-    }
+    private fun snapshotMangaHistory(enabled: Boolean): Pair<List<String>, List<String>>? =
+        if (enabled) synchronized(historyLock) { mangaHistory } else null
 
     private fun addToVnHistory(original: String, translation: String) {
-        vnHistory.add(Pair(original, translation))
-        vnHistoryTotalChars += original.length + translation.length
-        while (vnHistoryTotalChars > MAX_VN_HISTORY_CHARS && vnHistory.size > 1) {
-            val removed = vnHistory.removeAt(0)
-            vnHistoryTotalChars -= removed.first.length + removed.second.length
+        synchronized(historyLock) {
+            vnHistory.add(Pair(original, translation))
+            vnHistoryTotalChars += original.length + translation.length
+            while (vnHistoryTotalChars > MAX_VN_HISTORY_CHARS && vnHistory.size > 1) {
+                val removed = vnHistory.removeAt(0)
+                vnHistoryTotalChars -= removed.first.length + removed.second.length
+            }
+        }
+    }
+
+    private fun promoteMangaHistory(texts: List<String>, translations: List<String>) {
+        synchronized(historyLock) {
+            if (texts != lastMangaTexts) {
+                val prevTexts = lastMangaTexts
+                val prevTrans = lastMangaTranslations
+                if (prevTexts != null && prevTrans != null) {
+                    mangaHistory = Pair(prevTexts, prevTrans)
+                }
+                lastMangaTexts = texts.toList()
+                lastMangaTranslations = translations.toList()
+            }
         }
     }
 
@@ -433,33 +474,27 @@ class TranslationRouter(
             cloudflare.vnHistory = emptyList(); nvidiaNim.vnHistory = emptyList()
             localGemma?.vnHistory = emptyList()
         }
-        if (useMangaHistory) {
-            syncMangaHistoryToClients()
-        } else {
-            gemini.mangaHistory = null; groq.mangaHistory = null
-            cloudflare.mangaHistory = null; nvidiaNim.mangaHistory = null
-            localGemma?.mangaHistory = null
-        }
+        val historySnapshot = snapshotMangaHistory(useMangaHistory)
 
         // 4. Translate missing texts
         val raw = when (engine) {
-            TranslationEngine.GEMINI -> runAiWithDeferredError(missingTexts, TranslationEngine.GEMINI) {
-                gemini.translateBatch(it)
+            TranslationEngine.GEMINI -> runAiWithDeferredError(missingTexts, TranslationEngine.GEMINI, historySnapshot) {
+                gemini.translateBatch(it, historySnapshot)
             }
-            TranslationEngine.GROQ -> runAiWithDeferredError(missingTexts, TranslationEngine.GROQ) {
-                groq.translateBatch(it)
+            TranslationEngine.GROQ -> runAiWithDeferredError(missingTexts, TranslationEngine.GROQ, historySnapshot) {
+                groq.translateBatch(it, historySnapshot)
             }
-            TranslationEngine.CLOUDFLARE -> runAiWithDeferredError(missingTexts, TranslationEngine.CLOUDFLARE) {
-                cloudflare.translateBatch(it)
+            TranslationEngine.CLOUDFLARE -> runAiWithDeferredError(missingTexts, TranslationEngine.CLOUDFLARE, historySnapshot) {
+                cloudflare.translateBatch(it, historySnapshot)
             }
-            TranslationEngine.NVIDIA_NIM -> runAiWithDeferredError(missingTexts, TranslationEngine.NVIDIA_NIM) {
-                nvidiaNim.translateBatch(it)
+            TranslationEngine.NVIDIA_NIM -> runAiWithDeferredError(missingTexts, TranslationEngine.NVIDIA_NIM, historySnapshot) {
+                nvidiaNim.translateBatch(it, historySnapshot)
             }
             TranslationEngine.GOOGLE -> runDirectEngine(TranslationEngine.GOOGLE, missingTexts) {
                 google.translateBatch(it.map { line -> TranslationPrompts.stripBubbleTags(line) })
             }
             TranslationEngine.LOCAL_GEMMA4 -> runDirectLocalGemma(missingTexts) { batch ->
-                localGemma!!.translateBatch(batch)
+                localGemma!!.translateBatch(batch, historySnapshot)
             }
         }
         persistStats()
@@ -484,16 +519,7 @@ class TranslationRouter(
         }
         // 6. Update manga page history (promote current page to history for next page)
         if (!vnModeActive && texts.size > 1 && engine in contextAwareEngines) {
-            if (texts != lastMangaTexts) {
-                // This is a new page — promote the previous page to history
-                val prevTexts = lastMangaTexts
-                val prevTrans = lastMangaTranslations
-                if (prevTexts != null && prevTrans != null) {
-                    mangaHistory = Pair(prevTexts, prevTrans)
-                }
-                lastMangaTexts = texts.toList()
-                lastMangaTranslations = finalResult.toList()
-            }
+            promoteMangaHistory(texts, finalResult)
         }
         return finalResult
     }
@@ -505,11 +531,14 @@ class TranslationRouter(
         val lg = localGemma
         if (lg == null || !lg.hasModel()) {
             val s = statsMap.getValue(TranslationEngine.LOCAL_GEMMA4)
-            s.total++
-            s.fail++
             val code = ErrorCode.MODEL_LOADING.code
-            s.lastErrorCode = code
-            lastFailureCode = code
+            synchronized(statsLock) {
+                s.total++
+                s.fail++
+                s.lastErrorCode = code
+                lastFailureCode = code
+                persistStatsLocked()
+            }
             Log.w("TranslationRouter", "LOCAL_GEMMA4 unavailable -> $code")
             onAiError?.invoke(code)
             return missingTexts.map { "" }
@@ -523,29 +552,38 @@ class TranslationRouter(
         call: suspend (List<String>) -> List<String>
     ): List<String> {
         val s = statsMap.getValue(engine)
-        s.total++
+        synchronized(statsLock) { s.total++ }
         return try {
             val r = call(missingTexts)
             if (r.any { it.isNotBlank() }) {
-                s.ok++
-                s.lastError = 0
-                s.lastErrorCode = ""
-                lastFailureCode = null
+                synchronized(statsLock) {
+                    s.ok++
+                    s.lastError = 0
+                    s.lastErrorCode = ""
+                    lastFailureCode = null
+                    persistStatsLocked()
+                }
             } else {
-                s.fail++
                 val code = ErrorCode.TRANSLATION_FAILED.code
-                s.lastErrorCode = code
-                lastFailureCode = code
+                synchronized(statsLock) {
+                    s.fail++
+                    s.lastErrorCode = code
+                    lastFailureCode = code
+                    persistStatsLocked()
+                }
                 Log.w("TranslationRouter", "$engine returned empty batch -> $code")
             }
             r
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            s.fail++
             val errCode = ErrorCode.fromThrowable(e).code
-            s.lastErrorCode = errCode
-            lastFailureCode = errCode
-            Log.w("TranslationRouter", "$engine failed -> $errCode: ${e.message}")
+            synchronized(statsLock) {
+                s.fail++
+                s.lastErrorCode = errCode
+                lastFailureCode = errCode
+                persistStatsLocked()
+            }
+            Log.w("TranslationRouter", "$engine failed -> $errCode: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             onAiError?.invoke(errCode)
             missingTexts.map { "" }
         }
@@ -561,11 +599,12 @@ class TranslationRouter(
     private suspend fun runAiWithDeferredError(
         texts: List<String>,
         engine: TranslationEngine,
+        historySnapshot: Pair<List<String>, List<String>>? = null,
         aiCall: suspend (List<String>) -> List<String>
     ): List<String> {
         val primary = tryAiParallel(texts, engine, aiCall)
         val primaryErrCode = lastFailureCode ?: statsMap.getValue(engine).lastErrorCode
-        val filled = fillAiResult(texts, primary, engine)
+        val filled = fillAiResult(texts, primary, engine, historySnapshot)
         val unresolvedCount = if (filled.size < texts.size) {
             texts.size - filled.size
         } else {
@@ -641,16 +680,10 @@ class TranslationRouter(
             cloudflare.vnHistory = emptyList(); nvidiaNim.vnHistory = emptyList()
             localGemma?.vnHistory = emptyList()
         }
-        if (useMangaHistory) {
-            syncMangaHistoryToClients()
-        } else {
-            gemini.mangaHistory = null; groq.mangaHistory = null
-            cloudflare.mangaHistory = null; nvidiaNim.mangaHistory = null
-            localGemma?.mangaHistory = null
-        }
+        val historySnapshot = snapshotMangaHistory(useMangaHistory)
 
         val s = statsMap.getValue(TranslationEngine.GEMINI)
-        s.total++
+        synchronized(statsLock) { s.total++ }
         val partialSnapshot = MutableList(missingTexts.size) { "" }
         val resolvedMissing: List<String> = try {
             // Bọc callback để apply postProcess + lưu snapshot phòng khi stream timeout giữa chừng
@@ -665,7 +698,7 @@ class TranslationRouter(
                 }
             }
             val streamed = withTimeoutOrNull(35_000L) {
-                gemini.translateBatchStreaming(missingTexts, wrappedCallback).map { postProcess(it) }
+                gemini.translateBatchStreaming(missingTexts, historySnapshot, wrappedCallback).map { postProcess(it) }
             }
             val results = streamed ?: partialSnapshot.toList()
             val timedOut = streamed == null
@@ -674,19 +707,24 @@ class TranslationRouter(
                 !t.isNullOrBlank() && !isUntranslated(t)
             }
             if (allOk) {
-                s.ok++
-                s.lastError = 0
-                s.lastErrorCode = ""
-                consecutiveServerErrors[TranslationEngine.GEMINI] = 0
-                lastFailureCode = null
-                persistStats()
+                synchronized(statsLock) {
+                    s.ok++
+                    s.lastError = 0
+                    s.lastErrorCode = ""
+                    consecutiveServerErrors[TranslationEngine.GEMINI] = 0
+                    lastFailureCode = null
+                    persistStatsLocked()
+                }
                 results
             } else {
-                s.fail++
                 val code = if (timedOut) ErrorCode.NETWORK_TIMEOUT.code else ErrorCode.TRANSLATION_FAILED.code
-                s.lastErrorCode = code
-                consecutiveServerErrors[TranslationEngine.GEMINI] = 0
-                lastFailureCode = code
+                synchronized(statsLock) {
+                    s.fail++
+                    s.lastErrorCode = code
+                    consecutiveServerErrors[TranslationEngine.GEMINI] = 0
+                    lastFailureCode = code
+                    persistStatsLocked()
+                }
                 val badCount = missingTexts.indices.count { i ->
                     val t = results.getOrNull(i)
                     t.isNullOrBlank() || isUntranslated(t)
@@ -695,8 +733,7 @@ class TranslationRouter(
                     "TranslationRouter",
                     "GEMINI stream incomplete -> $code (timedOut=$timedOut, bad=$badCount/${missingTexts.size}, src=$sourceLanguage, target=$targetLanguage)"
                 )
-                persistStats()
-                val filled = fillAiResult(missingTexts, results, TranslationEngine.GEMINI).map { postProcess(it) }
+                val filled = fillAiResult(missingTexts, results, TranslationEngine.GEMINI, historySnapshot).map { postProcess(it) }
                 for (i in filled.indices) {
                     val orig = results.getOrNull(i) ?: ""
                     val f = filled[i]
@@ -720,20 +757,22 @@ class TranslationRouter(
             }
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            s.fail++
             val errCode = ErrorCode.fromThrowable(e).code
-            s.lastErrorCode = errCode
-            if (e is TranslationException) s.lastError = e.httpCode
-            if (errCode == ErrorCode.SERVER_ERROR.code) {
-                consecutiveServerErrors.merge(TranslationEngine.GEMINI, 1, Int::plus)
-            } else {
-                consecutiveServerErrors[TranslationEngine.GEMINI] = 0
+            synchronized(statsLock) {
+                s.fail++
+                s.lastErrorCode = errCode
+                if (e is TranslationException) s.lastError = e.httpCode
+                if (errCode == ErrorCode.SERVER_ERROR.code) {
+                    consecutiveServerErrors.merge(TranslationEngine.GEMINI, 1, Int::plus)
+                } else {
+                    consecutiveServerErrors[TranslationEngine.GEMINI] = 0
+                }
+                lastFailureCode = errCode
+                persistStatsLocked()
             }
-            lastFailureCode = errCode
-            persistStats()
             // Streaming thất bại → giữ các bóng đã stream và fallback phần còn thiếu
-            Log.e("TranslationRouter", "Gemini streaming failed: ${e.message}", e)
-            val results = fillAiResult(missingTexts, partialSnapshot, TranslationEngine.GEMINI).map { postProcess(it) }
+            Log.e("TranslationRouter", "Gemini streaming failed (${e.javaClass.simpleName}): ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
+            val results = fillAiResult(missingTexts, partialSnapshot, TranslationEngine.GEMINI, historySnapshot).map { postProcess(it) }
             results.forEachIndexed { i, t ->
                 val already = partialSnapshot.getOrElse(i) { "" }
                 if (t.isNotBlank() && t != already) {
@@ -771,14 +810,8 @@ class TranslationRouter(
                 if (translation != null) addToVnHistory(texts[i], translation)
             }
         }
-        if (!vnModeActive && texts.size > 1 && texts != lastMangaTexts) {
-            val prevTexts = lastMangaTexts
-            val prevTrans = lastMangaTranslations
-            if (prevTexts != null && prevTrans != null) {
-                mangaHistory = Pair(prevTexts, prevTrans)
-            }
-            lastMangaTexts = texts.toList()
-            lastMangaTranslations = finalResult.toList()
+        if (!vnModeActive && texts.size > 1) {
+            promoteMangaHistory(texts, finalResult)
         }
         return finalResult
     }
@@ -813,10 +846,10 @@ class TranslationRouter(
         val useVnHistory = vnModeActive && missingTexts.isNotEmpty()
         val useMangaHistory = !vnModeActive && texts.size > 1
         if (useVnHistory) syncVnHistoryToClients() else localGemma?.vnHistory = emptyList()
-        if (useMangaHistory) syncMangaHistoryToClients() else localGemma?.mangaHistory = null
+        val historySnapshot = snapshotMangaHistory(useMangaHistory)
 
         val raw = runDirectLocalGemma(missingTexts) { batch ->
-            localGemma!!.translateBatchStreaming(batch) { localIdx, chunkText ->
+            localGemma!!.translateBatchStreaming(batch, historySnapshot) { localIdx, chunkText ->
                 val origIdx = missingIndices.getOrNull(localIdx) ?: return@translateBatchStreaming
                 val processed = postProcess(chunkText)
                 if (processed.isNotBlank()) {
@@ -842,14 +875,8 @@ class TranslationRouter(
                 if (translation != null) addToVnHistory(texts[i], translation)
             }
         }
-        if (!vnModeActive && texts.size > 1 && texts != lastMangaTexts) {
-            val prevTexts = lastMangaTexts
-            val prevTrans = lastMangaTranslations
-            if (prevTexts != null && prevTrans != null) {
-                mangaHistory = Pair(prevTexts, prevTrans)
-            }
-            lastMangaTexts = texts.toList()
-            lastMangaTranslations = finalResult.toList()
+        if (!vnModeActive && texts.size > 1) {
+            promoteMangaHistory(texts, finalResult)
         }
         return finalResult
     }
@@ -873,7 +900,7 @@ class TranslationRouter(
         aiCall: suspend (List<String>) -> List<String>
     ): List<String> {
         val s = statsMap.getValue(engine)
-        s.total++
+        synchronized(statsLock) { s.total++ }
         return try {
             withTimeoutOrNull(30_000L) {
                 val raw = aiCall(texts)
@@ -882,17 +909,23 @@ class TranslationRouter(
                     !t.isNullOrBlank() && !isUntranslated(t)
                 }
                 if (allOk) {
-                    s.ok++
-                    s.lastError = 0
-                    s.lastErrorCode = ""
-                    consecutiveServerErrors[engine] = 0
-                    lastFailureCode = null
+                    synchronized(statsLock) {
+                        s.ok++
+                        s.lastError = 0
+                        s.lastErrorCode = ""
+                        consecutiveServerErrors[engine] = 0
+                        lastFailureCode = null
+                        persistStatsLocked()
+                    }
                 } else {
-                    s.fail++
                     val code = ErrorCode.TRANSLATION_FAILED.code
-                    s.lastErrorCode = code
-                    consecutiveServerErrors[engine] = 0
-                    lastFailureCode = code
+                    synchronized(statsLock) {
+                        s.fail++
+                        s.lastErrorCode = code
+                        consecutiveServerErrors[engine] = 0
+                        lastFailureCode = code
+                        persistStatsLocked()
+                    }
                     val badCount = texts.indices.count { i ->
                         val t = raw.getOrNull(i)
                         t.isNullOrBlank() || isUntranslated(t)
@@ -902,44 +935,49 @@ class TranslationRouter(
                         "$engine incomplete/untranslated -> $code (bad=$badCount/${texts.size}, src=$sourceLanguage, target=$targetLanguage)"
                     )
                 }
-                persistStats()
                 List(texts.size) { i -> raw.getOrElse(i) { "" } }
             } ?: run {
-                s.fail++
                 val errCode = ErrorCode.NETWORK_TIMEOUT.code
-                s.lastErrorCode = errCode
-                consecutiveServerErrors[engine] = 0
-                lastFailureCode = errCode
+                synchronized(statsLock) {
+                    s.fail++
+                    s.lastErrorCode = errCode
+                    consecutiveServerErrors[engine] = 0
+                    lastFailureCode = errCode
+                    persistStatsLocked()
+                }
                 Log.w("TranslationRouter", "$engine timed out -> $errCode")
-                persistStats()
                 texts.map { "" }
             }
         } catch (e: TranslationException) {
-            s.fail++; s.lastError = e.httpCode
             val errCode = ErrorCode.fromHttpCode(e.httpCode, e.message).code
-            s.lastErrorCode = errCode
-            if (errCode == ErrorCode.SERVER_ERROR.code) {
-                consecutiveServerErrors.merge(engine, 1, Int::plus)
-            } else {
-                consecutiveServerErrors[engine] = 0
+            synchronized(statsLock) {
+                s.fail++; s.lastError = e.httpCode
+                s.lastErrorCode = errCode
+                if (errCode == ErrorCode.SERVER_ERROR.code) {
+                    consecutiveServerErrors.merge(engine, 1, Int::plus)
+                } else {
+                    consecutiveServerErrors[engine] = 0
+                }
+                lastFailureCode = errCode
+                persistStatsLocked()
             }
-            lastFailureCode = errCode
-            persistStats()
-            Log.e("TranslationRouter", "AI lỗi HTTP ${e.httpCode}: ${e.message}")
+            Log.e("TranslationRouter", "AI lỗi HTTP ${e.httpCode}: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             texts.map { "" }
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            s.fail++
             val errCode = ErrorCode.fromThrowable(e).code
-            s.lastErrorCode = errCode
-            if (errCode == ErrorCode.SERVER_ERROR.code) {
-                consecutiveServerErrors.merge(engine, 1, Int::plus)
-            } else {
-                consecutiveServerErrors[engine] = 0
+            synchronized(statsLock) {
+                s.fail++
+                s.lastErrorCode = errCode
+                if (errCode == ErrorCode.SERVER_ERROR.code) {
+                    consecutiveServerErrors.merge(engine, 1, Int::plus)
+                } else {
+                    consecutiveServerErrors[engine] = 0
+                }
+                lastFailureCode = errCode
+                persistStatsLocked()
             }
-            lastFailureCode = errCode
-            persistStats()
-            Log.e("TranslationRouter", "AI lỗi: ${e.message}", e)
+            Log.e("TranslationRouter", "AI lỗi (${e.javaClass.simpleName}): ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
             texts.map { "" }
         }
     }
@@ -950,12 +988,15 @@ class TranslationRouter(
 
 
     // Chuỗi AI fallback theo thứ tự ưu tiên, bỏ qua engine vừa thất bại
-    private fun aiCallChain(skip: TranslationEngine? = null): List<Pair<TranslationEngine, suspend (List<String>) -> List<String>>> {
+    private fun aiCallChain(
+        skip: TranslationEngine? = null,
+        historySnapshot: Pair<List<String>, List<String>>? = null
+    ): List<Pair<TranslationEngine, suspend (List<String>) -> List<String>>> {
         val chain = mutableListOf<Pair<TranslationEngine, suspend (List<String>) -> List<String>>>()
-        if (groq.hasKey()       && skip != TranslationEngine.GROQ)       chain += TranslationEngine.GROQ to groq::translateBatch
-        if (gemini.hasKey()     && skip != TranslationEngine.GEMINI)     chain += TranslationEngine.GEMINI to gemini::translateBatch
-        if (cloudflare.hasKey() && skip != TranslationEngine.CLOUDFLARE) chain += TranslationEngine.CLOUDFLARE to cloudflare::translateBatch
-        if (nvidiaNim.hasKey()  && skip != TranslationEngine.NVIDIA_NIM) chain += TranslationEngine.NVIDIA_NIM to nvidiaNim::translateBatch
+        if (groq.hasKey()       && skip != TranslationEngine.GROQ)       chain += TranslationEngine.GROQ to { b -> groq.translateBatch(b, historySnapshot) }
+        if (gemini.hasKey()     && skip != TranslationEngine.GEMINI)     chain += TranslationEngine.GEMINI to { b -> gemini.translateBatch(b, historySnapshot) }
+        if (cloudflare.hasKey() && skip != TranslationEngine.CLOUDFLARE) chain += TranslationEngine.CLOUDFLARE to { b -> cloudflare.translateBatch(b, historySnapshot) }
+        if (nvidiaNim.hasKey()  && skip != TranslationEngine.NVIDIA_NIM) chain += TranslationEngine.NVIDIA_NIM to { b -> nvidiaNim.translateBatch(b, historySnapshot) }
         return chain
     }
 
@@ -963,7 +1004,8 @@ class TranslationRouter(
     private suspend fun fillAiResult(
         texts: List<String>,
         translations: List<String>,
-        skipEngine: TranslationEngine? = null
+        skipEngine: TranslationEngine? = null,
+        historySnapshot: Pair<List<String>, List<String>>? = null
     ): List<String> {
         val result = MutableList(texts.size) { i -> translations.getOrElse(i) { "" } }
         var missing = result.indices.filter { i ->
@@ -972,39 +1014,46 @@ class TranslationRouter(
         if (missing.isEmpty()) return result
 
         // Limit fallback to max 2 engines to avoid cascading timeouts
-        val limitedChain = aiCallChain(skip = skipEngine).take(2)
+        val limitedChain = aiCallChain(skip = skipEngine, historySnapshot = historySnapshot).take(2)
         for ((fbEngine, call) in limitedChain) {
             val batch = missing.map { texts[it] }
             val fallback = try {
                 val r = withTimeoutOrNull(12_000L) { call(batch) }
                 val fs = statsMap.getValue(fbEngine)
-                fs.total++
                 val fbAllOk = r != null && batch.isNotEmpty() && batch.indices.all { i ->
                     val t = r.getOrNull(i)
                     !t.isNullOrBlank() && !isUntranslated(t)
                 }
-                if (fbAllOk) {
-                    fs.ok++
-                    fs.lastError = 0
-                    fs.lastErrorCode = ""
-                } else {
-                    fs.fail++
+                synchronized(statsLock) {
+                    fs.total++
+                    if (fbAllOk) {
+                        fs.ok++
+                        fs.lastError = 0
+                        fs.lastErrorCode = ""
+                    } else {
+                        fs.fail++
+                        val code = if (r == null) ErrorCode.NETWORK_TIMEOUT.code else ErrorCode.TRANSLATION_FAILED.code
+                        fs.lastErrorCode = code
+                    }
+                    persistStatsLocked()
+                }
+                if (!fbAllOk) {
                     val code = if (r == null) ErrorCode.NETWORK_TIMEOUT.code else ErrorCode.TRANSLATION_FAILED.code
-                    fs.lastErrorCode = code
                     Log.w("TranslationRouter", "Fallback $fbEngine failed -> $code (timeout=${r == null}, src=$sourceLanguage, target=$targetLanguage)")
                 }
-                persistStats()
                 r
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 val fs = statsMap.getValue(fbEngine)
-                fs.total++
-                fs.fail++
-                if (e is TranslationException) fs.lastError = e.httpCode
                 val errCode = ErrorCode.fromThrowable(e).code
-                fs.lastErrorCode = errCode
-                Log.w("TranslationRouter", "Fallback $fbEngine exception -> $errCode: ${e.message}")
-                persistStats()
+                synchronized(statsLock) {
+                    fs.total++
+                    fs.fail++
+                    if (e is TranslationException) fs.lastError = e.httpCode
+                    fs.lastErrorCode = errCode
+                    persistStatsLocked()
+                }
+                Log.w("TranslationRouter", "Fallback $fbEngine exception -> $errCode: ${com.mangatranslator.util.ApiKeySanitizer.redactSecrets(e.message.orEmpty())}")
                 null
             } ?: continue
             missing.forEachIndexed { fi, origIdx ->
@@ -1043,7 +1092,7 @@ class TranslationRouter(
             if (missing.isEmpty()) break
             val fb = runDirectEngine(fbEngine, missing.map { texts[it] }) { batch ->
                 if (fbEngine == TranslationEngine.LOCAL_GEMMA4) {
-                    localGemma!!.translateBatch(batch)
+                    localGemma!!.translateBatch(batch, historySnapshot)
                 } else {
                     withTimeoutOrNull(12_000L) {
                         google.translateBatch(batch.map { TranslationPrompts.stripBubbleTags(it) })

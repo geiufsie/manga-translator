@@ -16,7 +16,6 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 class MlKitTranslateClient {
 
     private val translators          = mutableMapOf<String, com.google.mlkit.nl.translate.Translator>()
-    private val readyKeys            = mutableSetOf<String>()
     private val downloadingListeners = mutableMapOf<String, MutableList<(Boolean) -> Unit>>()
 
     /** Checks which of the required language codes ([from], [to]) are not yet downloaded on disk. */
@@ -25,24 +24,33 @@ class MlKitTranslateClient {
             callback(emptyList())
             return
         }
-        val mgr = RemoteModelManager.getInstance()
+        val mgr = try {
+            RemoteModelManager.getInstance()
+        } catch (_: Exception) {
+            callback(listOf(from, to))
+            return
+        }
         val missing = mutableListOf<String>()
-        mgr.isModelDownloaded(TranslateRemoteModel.Builder(from).build())
-            .addOnSuccessListener { fromOk ->
-                if (!fromOk) missing.add(from)
-                mgr.isModelDownloaded(TranslateRemoteModel.Builder(to).build())
-                    .addOnSuccessListener { toOk ->
-                        if (!toOk) missing.add(to)
-                        callback(missing)
-                    }
-                    .addOnFailureListener {
-                        missing.add(to)
-                        callback(missing)
-                    }
-            }
-            .addOnFailureListener {
-                callback(listOf(from, to))
-            }
+        try {
+            mgr.isModelDownloaded(TranslateRemoteModel.Builder(from).build())
+                .addOnSuccessListener { fromOk ->
+                    if (!fromOk) missing.add(from)
+                    mgr.isModelDownloaded(TranslateRemoteModel.Builder(to).build())
+                        .addOnSuccessListener { toOk ->
+                            if (!toOk) missing.add(to)
+                            callback(missing)
+                        }
+                        .addOnFailureListener {
+                            missing.add(to)
+                            callback(missing)
+                        }
+                }
+                .addOnFailureListener {
+                    callback(listOf(from, to))
+                }
+        } catch (_: Exception) {
+            callback(listOf(from, to))
+        }
     }
 
     /** Returns true if both [from] and [to] ML Kit language models are downloaded on disk. */
@@ -69,7 +77,6 @@ class MlKitTranslateClient {
 
     private fun finishDownload(key: String, success: Boolean) {
         val callbacks = synchronized(downloadingListeners) {
-            if (success) readyKeys += key
             downloadingListeners.remove(key).orEmpty()
         }
         callbacks.forEach { it(success) }
@@ -98,15 +105,14 @@ class MlKitTranslateClient {
 
     /** Deletes a downloaded ML Kit language model from disk to reclaim storage (~30MB). */
     fun deleteModel(langCode: String, onDone: (success: Boolean) -> Unit) {
-        val model = TranslateRemoteModel.Builder(langCode).build()
-        RemoteModelManager.getInstance().deleteDownloadedModel(model)
-            .addOnSuccessListener {
-                synchronized(downloadingListeners) {
-                    readyKeys.removeAll { it.startsWith("$langCode→") || it.endsWith("→$langCode") }
-                }
-                onDone(true)
-            }
-            .addOnFailureListener { onDone(false) }
+        try {
+            val model = TranslateRemoteModel.Builder(langCode).build()
+            RemoteModelManager.getInstance().deleteDownloadedModel(model)
+                .addOnSuccessListener { onDone(true) }
+                .addOnFailureListener { onDone(false) }
+        } catch (_: Exception) {
+            onDone(false)
+        }
     }
 
     /** Blocking offline translate — only succeeds if required packs were previously downloaded. */
@@ -135,6 +141,7 @@ class MlKitTranslateClient {
             when (sourceLanguage) {
                 com.mangatranslator.ocr.SourceLanguage.ENGLISH -> TranslateLanguage.ENGLISH
                 com.mangatranslator.ocr.SourceLanguage.CHINESE -> TranslateLanguage.CHINESE
+                com.mangatranslator.ocr.SourceLanguage.KOREAN  -> TranslateLanguage.KOREAN
                 else -> TranslateLanguage.JAPANESE
             }
 
